@@ -281,3 +281,20 @@ details.minor summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
 #diagram.zoom-mid .sub, #diagram.zoom-mid .port-label, #diagram.zoom-mid .kind-letter, #diagram.zoom-mid .edge-label { display: none; }
 #diagram.zoom-far .sub, #diagram.zoom-far .port-label, #diagram.zoom-far .kind-letter, #diagram.zoom-far .edge-label,
 #diagram.zoom-far .node.instance .name { display: none; }
+
+/* Notice while a long layout runs */
+#busy {
+  position: absolute; left: 50%; top: 16px; transform: translateX(-50%); max-width: min(520px, calc(100% - 32px));
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 4px 16px rgba(20, 28, 45, 0.16);
+}
+#busy[hidden] { display: none; }
+#busy .t { font-weight: 600; }
+#busy .d { color: var(--muted); font-size: 12px; margin-top: 2px; }
+#busy button { margin-left: 4px; flex: none; }
+#busy .spin {
+  flex: none; width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid var(--border); border-top-color: var(--accent); animation: busy-spin 0.9s linear infinite;
+}
+@keyframes busy-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #busy .spin { animation: none; } }

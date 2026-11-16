@@ -1,6 +1,5 @@
 // Lays out the visible graph with ELK (layered, hierarchy-aware).
 
-import ELK from 'elkjs/lib/elk.bundled.js';
 import type { ElkExtendedEdge, ElkNode, ElkPort } from 'elkjs/lib/elk-api';
 import type { Measure, VGraph, VNode } from './view.ts';
 import { approxMeasure, arrangePorts, SIZES } from './view.ts';
@@ -27,7 +26,25 @@ export interface Layout {
 
 const PORT = 8;
 
-const elk = new ELK();
+/** Whatever runs ELK. The browser supplies one backed by a worker, so a long layout
+ *  cannot freeze the page; elsewhere ELK runs in-process. */
+export interface LayoutEngine {
+  layout(graph: ElkNode): Promise<ElkNode>;
+}
+
+let engine: LayoutEngine | undefined;
+
+export function setLayoutEngine(e: LayoutEngine): void {
+  engine = e;
+}
+
+async function elk(): Promise<LayoutEngine> {
+  return engine ??= new (await import('elkjs/lib/elk.bundled.js')).default();
+}
+
+/** Above this many lines the layout takes many seconds, and the most expensive step
+ *  (network simplex node placement) is swapped for one about three times faster. */
+export const LARGE_GRAPH_EDGES = 300;
 
 function toElk(n: VNode): ElkNode {
   if (n.kind === 'group' && !n.collapsed) {
@@ -81,7 +98,7 @@ export async function layoutGraph(g: VGraph, overrides: Record<string, string> =
       'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
       'elk.edgeRouting': 'ORTHOGONAL',
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
-      'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
+      'elk.layered.nodePlacement.strategy': g.edges.length > LARGE_GRAPH_EDGES ? 'BRANDES_KOEPF' : 'NETWORK_SIMPLEX',
       'elk.layered.compaction.postCompaction.strategy': 'EDGE_LENGTH',
       'elk.layered.spacing.nodeNodeBetweenLayers': '56',
       'elk.layered.spacing.edgeNodeBetweenLayers': '24',
@@ -94,14 +111,16 @@ export async function layoutGraph(g: VGraph, overrides: Record<string, string> =
     },
   };
 
+  const run = await elk();
   let out: ElkNode;
   try {
-    out = await elk.layout(graph);
+    out = await run.layout(graph);
   } catch {
+    if (run !== engine && engine) throw new Error('layout cancelled');
     // ELK's compaction step fails on some graphs ("Invalid hitboxes for scanline
     // constraint calculation"). The layout without it is slightly wider but sound.
     graph.layoutOptions = { ...graph.layoutOptions, 'elk.layered.compaction.postCompaction.strategy': 'NONE' };
-    out = await elk.layout(graph);
+    out = await run.layout(graph);
   }
 
   const boxes = new Map<string, Box>();

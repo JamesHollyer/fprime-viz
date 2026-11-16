@@ -1,10 +1,12 @@
 // The application: owns the view state and wires the diagram to the side panels.
 
+import ELK from 'elkjs/lib/elk-api';
+import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { stringify } from 'yaml';
 import type { Group, GroupTree, Sidecar } from './core/groups.ts';
 import { allInstances, ancestors, buildGroups, toSidecar } from './core/groups.ts';
 import type { Box, Layout, Point } from './core/layout.ts';
-import { layoutWithPortSides } from './core/layout.ts';
+import { LARGE_GRAPH_EDGES, layoutWithPortSides, setLayoutEngine } from './core/layout.ts';
 import type { Loc, MEndpoint, Model } from './core/model.ts';
 import type { Change, Side, Status, UConnection, UInstance, Unified } from './core/unified.ts';
 import { onSide, unify } from './core/unified.ts';
@@ -73,6 +75,20 @@ function locText(l?: Loc): string {
   return l ? `${l.file}${l.line ? `:${l.line}` : ''}` : '';
 }
 
+interface Shown {
+  state: ViewState;
+  mode: Mode;
+  pinned: Set<string>;
+}
+
+// ELK runs in a worker so that a long layout cannot freeze the page, and can be stopped
+let layoutWorker: InstanceType<typeof ELK> | undefined;
+function restartLayoutWorker(): void {
+  layoutWorker?.terminateWorker();
+  layoutWorker = new ELK({ workerFactory: () => new Worker(elkWorkerUrl) });
+  setLayoutEngine(layoutWorker);
+}
+
 export class App {
   private u: Unified;
   private tree: GroupTree;
@@ -83,6 +99,11 @@ export class App {
   private graph!: VGraph;
   private layout!: Layout;
   private token = 0;
+  /** A layout is running */
+  private pending = false;
+  private pendingTimer = 0;
+  /** The settings of the view on screen, to return to when a layout is cancelled */
+  private shown?: Shown;
   private selection: Selection;
   private activeChange?: Change;
   private session: Session;
@@ -113,10 +134,22 @@ export class App {
 
   private async refresh(opts: { animate?: boolean; fit?: boolean; then?: (prev: Layout | undefined) => void } = {}): Promise<void> {
     const token = ++this.token;
+    // A layout still running is for a view nobody will see: stop it
+    if (this.pending || !layoutWorker) restartLayoutWorker();
     const prev = this.layout;
     const graph = buildView(this.u, this.tree, this.state, measure);
-    const { layout } = await layoutWithPortSides(graph, measure);
+    this.setPending(graph);
+    let layout: Layout;
+    try {
+      ({ layout } = await layoutWithPortSides(graph, measure));
+    } catch (e) {
+      if (token !== this.token) return;
+      this.setPending(undefined);
+      throw e;
+    }
     if (token !== this.token) return;
+    this.setPending(undefined);
+    this.shown = this.snapshot();
     this.graph = graph;
     this.layout = layout;
     this.diagram.render(graph, layout, opts.animate ?? false);
@@ -125,6 +158,50 @@ export class App {
     this.applyFocus();
     this.renderStatus();
     this.renderGroupsTab();
+  }
+
+  private snapshot(): Shown {
+    const { levels, hiddenLayers, side, changesOnly } = this.state;
+    return { state: { levels: new Map(levels), hiddenLayers: new Set(hiddenLayers), side, changesOnly }, mode: this.mode, pinned: new Set(this.pinned) };
+  }
+
+  /** Shows a notice while a layout runs for longer than a moment */
+  private setPending(graph: VGraph | undefined): void {
+    clearTimeout(this.pendingTimer);
+    this.pending = graph !== undefined;
+    const box = $('busy');
+    if (!graph) { box.hidden = true; return; }
+    const components = [...graph.nodes.values()].filter(n => n.kind === 'instance').length;
+    const what = [components ? `${components} components` : '', `${graph.edges.length} lines`].filter(Boolean).join(' and ');
+    this.pendingTimer = window.setTimeout(() => {
+      box.replaceChildren(
+        h('div', { class: 'spin' }),
+        h('div', {},
+          h('div', { class: 't' }, `Laying out ${what}…`),
+          graph.edges.length > LARGE_GRAPH_EDGES
+            ? h('div', { class: 'd' }, 'A view this large can take a minute or more. Fewer open groups or fewer layers is much faster.')
+            : ''),
+        this.shown ? h('button', { onclick: () => this.cancelLayout() }, 'Cancel') : '');
+      box.hidden = false;
+    }, 400);
+  }
+
+  /** Abandons the running layout and goes back to the view on screen */
+  private cancelLayout(): void {
+    if (!this.pending || !this.shown) return;
+    this.token++;
+    restartLayoutWorker();
+    this.setPending(undefined);
+    const { state, mode, pinned } = this.shown;
+    this.state = { ...state, levels: new Map(state.levels), hiddenLayers: new Set(state.hiddenLayers) };
+    this.mode = mode;
+    this.pinned = new Set(pinned);
+    for (const b of $('detail').querySelectorAll('button')) b.classList.toggle('on', b.dataset.mode === mode);
+    for (const b of $('side').querySelectorAll('button')) b.classList.toggle('on', b.dataset.side === state.side);
+    ($('only') as HTMLInputElement).checked = state.changesOnly;
+    this.renderLayersTab();
+    this.renderGroupsTab();
+    this.renderStatus();
   }
 
   private fit(animate: boolean): void {
