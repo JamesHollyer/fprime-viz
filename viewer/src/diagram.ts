@@ -83,6 +83,7 @@ export class Diagram {
   private selection: Selection;
   private tween = 0;
   private gestureTimer = 0;
+  private animationTimer = 0;
   private lastPointer: Point = { x: 0, y: 0 };
 
   constructor(svg: SVGSVGElement, events: DiagramEvents) {
@@ -175,6 +176,16 @@ export class Diagram {
     this.graph = graph;
     this.layout = layout;
     this.svg.classList.toggle('animate', animate);
+    // Once the move has played, drop everything that animates. An animation left in
+    // place keeps its element on a graphics layer of its own; zoomed in, those layers
+    // grow past what the browser will paint and components vanish until the next repaint.
+    clearTimeout(this.animationTimer);
+    if (animate) {
+      this.animationTimer = window.setTimeout(() => {
+        this.svg.classList.remove('animate');
+        for (const g of this.nodeEls.values()) g.classList.remove('enter');
+      }, 600);
+    }
 
     // Nodes: reuse elements so positions can transition
     const seen = new Set<string>();
