@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs the fprime-viz command (see viewer/bin/fprime-viz.ts). Needs Node 22.18 or newer.
+here="$(cd "$(dirname "$0")" && pwd)"
+PATH="$HOME/.local/node/bin:$PATH"
+exec node --disable-warning=ExperimentalWarning "$here/../../viewer/bin/fprime-viz.ts" "$@"

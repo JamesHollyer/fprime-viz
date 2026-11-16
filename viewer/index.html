@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>F´ Topology Viewer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect x=%271%27 y=%273%27 width=%276%27 height=%274%27 rx=%271%27 fill=%27%232563eb%27/%3E%3Crect x=%279%27 y=%279%27 width=%276%27 height=%274%27 rx=%271%27 fill=%27%232563eb%27/%3E%3Cpath d=%27M7 5h2v6%27 fill=%27none%27 stroke=%27%237d8798%27/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <header id="top">
+    <div class="brand">F´ <span>Topology</span></div>
+    <div id="title"></div>
+    <div class="seg" id="side" hidden>
+      <button data-side="before">Before</button>
+      <button data-side="unified" class="on">Changes</button>
+      <button data-side="after">After</button>
+    </div>
+    <label class="check" id="only-wrap" hidden><input type="checkbox" id="only"> Only changes</label>
+    <div class="spacer"></div>
+    <div class="seg" id="detail" title="How much detail to show">
+      <button data-mode="auto" class="on" title="Detail follows the zoom level">Auto</button>
+      <button data-mode="groups">Groups</button>
+      <button data-mode="components">Components</button>
+      <button data-mode="ports">Ports</button>
+    </div>
+    <div class="search">
+      <input id="search" type="search" placeholder="Find a component or group  ( / )" autocomplete="off" spellcheck="false">
+      <ul id="results" hidden></ul>
+    </div>
+    <button id="fit" title="Fit everything in view (F)">Fit</button>
+  </header>
+
+  <aside id="left">
+    <nav class="tabs" id="tabs">
+      <button data-tab="changes" hidden>Changes</button>
+      <button data-tab="layers" class="on">Layers</button>
+      <button data-tab="groups">Groups</button>
+    </nav>
+    <section id="tab-changes" class="tab" hidden></section>
+    <section id="tab-layers" class="tab"></section>
+    <section id="tab-groups" class="tab" hidden></section>
+  </aside>
+
+  <main id="canvas">
+    <svg id="diagram"></svg>
+    <div id="legend"></div>
+    <div id="status"></div>
+    <div id="drop" hidden>
+      <h1>F´ Topology Viewer</h1>
+      <p>Open a topology model exported by <code>fpp-to-model</code>.</p>
+      <div class="pickers">
+        <label>Model <input type="file" id="file-after" accept=".json"></label>
+        <label>Compare against (optional, the older version) <input type="file" id="file-before" accept=".json"></label>
+        <label>Groups file (optional) <input type="file" id="file-groups" accept=".yaml,.yml,.json"></label>
+      </div>
+      <button id="open-files" class="primary">Open</button>
+      <p class="hint">You can also drop files here: one model to view, two to compare.</p>
+    </div>
+  </main>
+
+  <aside id="right" hidden></aside>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

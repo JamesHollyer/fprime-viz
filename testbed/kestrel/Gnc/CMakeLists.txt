@@ -1,0 +1,31 @@
+register_fprime_module(
+    AUTOCODER_INPUTS
+        "${CMAKE_CURRENT_LIST_DIR}/Gnc.fpp"
+        "${CMAKE_CURRENT_LIST_DIR}/GncSubtopology.fpp"
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/AttitudeController.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/AttitudeEstimator.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/GpsReceiver.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/GuidanceManager.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ImuDriver.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/Magnetometer.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/MagnetorquerDriver.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/MomentumManager.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/OrbitPropagator.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ReactionWheel.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/StarTracker.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/SunSensor.cpp"
+    HEADERS
+        "${CMAKE_CURRENT_LIST_DIR}/AttitudeController.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/AttitudeEstimator.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/GpsReceiver.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/GuidanceManager.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ImuDriver.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/Magnetometer.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/MagnetorquerDriver.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/MomentumManager.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/OrbitPropagator.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ReactionWheel.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/StarTracker.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/SunSensor.hpp"
+)

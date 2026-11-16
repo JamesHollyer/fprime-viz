@@ -1,0 +1,12 @@
+register_fprime_module(
+    AUTOCODER_INPUTS
+        "${CMAKE_CURRENT_LIST_DIR}/Thermal.fpp"
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/Heater.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ThermalController.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ThermistorBank.cpp"
+    HEADERS
+        "${CMAKE_CURRENT_LIST_DIR}/Heater.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ThermalController.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ThermistorBank.hpp"
+)

@@ -1,0 +1,15 @@
+register_fprime_module(
+    AUTOCODER_INPUTS
+        "${CMAKE_CURRENT_LIST_DIR}/Eps.fpp"
+        "${CMAKE_CURRENT_LIST_DIR}/EpsSubtopology.fpp"
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/BatteryMonitor.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/PowerDistribution.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/PowerManager.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/SolarArrayMonitor.cpp"
+    HEADERS
+        "${CMAKE_CURRENT_LIST_DIR}/BatteryMonitor.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/PowerDistribution.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/PowerManager.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/SolarArrayMonitor.hpp"
+)

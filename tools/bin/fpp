@@ -1,0 +1,5 @@
+#!/bin/sh
+# Wrapper for the FPP compiler jar (see tools/build-exporter.sh). Needs JDK 23 or newer.
+here="$(cd "$(dirname "$0")" && pwd)"
+java="$("$here/java-for-fpp")" || exit 1
+exec "$java" --sun-misc-unsafe-memory-access=allow --enable-native-access=ALL-UNNAMED -Xss8M -jar "$here/fpp.jar" "$@"

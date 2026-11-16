@@ -1,0 +1,12 @@
+register_fprime_module(
+    AUTOCODER_INPUTS
+        "${CMAKE_CURRENT_LIST_DIR}/Fsw.fpp"
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/FaultMonitor.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ModeManager.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/Watchdog.cpp"
+    HEADERS
+        "${CMAKE_CURRENT_LIST_DIR}/FaultMonitor.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ModeManager.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/Watchdog.hpp"
+)

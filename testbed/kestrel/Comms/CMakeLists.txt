@@ -1,0 +1,16 @@
+register_fprime_module(
+    AUTOCODER_INPUTS
+        "${CMAKE_CURRENT_LIST_DIR}/Comms.fpp"
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/AntennaDeployer.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/LinkManager.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/SBandRadio.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/XBandTransmitter.cpp"
+    HEADERS
+        "${CMAKE_CURRENT_LIST_DIR}/AntennaDeployer.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/LinkManager.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/SBandRadio.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/XBandTransmitter.hpp"
+    DEPENDS
+        Drv_Ip
+)

@@ -1,0 +1,12 @@
+register_fprime_module(
+    AUTOCODER_INPUTS
+        "${CMAKE_CURRENT_LIST_DIR}/Payload.fpp"
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/ImageCompressor.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/Imager.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/PayloadManager.cpp"
+    HEADERS
+        "${CMAKE_CURRENT_LIST_DIR}/ImageCompressor.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/Imager.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/PayloadManager.hpp"
+)

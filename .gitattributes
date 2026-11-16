@@ -1,0 +1,6 @@
+# Shell scripts must keep Unix line endings, also when cloned on Windows
+*.sh text eol=lf
+tools/bin/* text eol=lf
+*.fpp text eol=lf
+*.fppi text eol=lf
+*.jar binary

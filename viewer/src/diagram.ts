@@ -1,0 +1,450 @@
+// SVG rendering of the visible graph, with pan and zoom.
+
+import type { Box, Layout, Point } from './core/layout.ts';
+import type { VEdge, VGraph, VNode } from './core/view.ts';
+import { portDetail, SIZES } from './core/view.ts';
+
+const NS = 'http://www.w3.org/2000/svg';
+
+export interface Transform {
+  k: number;
+  x: number;
+  y: number;
+}
+
+export type Selection =
+  | { kind: 'node'; id: string }
+  | { kind: 'edge'; id: string }
+  | undefined;
+
+export interface DiagramEvents {
+  onSelect(sel: Selection): void;
+  onOpen(nodeId: string): void;
+  /** Fired when a zoom or pan gesture settles */
+  onGesture(direction: 'in' | 'out' | 'pan', focus: Point): void;
+}
+
+function el<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}, cls?: string): SVGElementTagNameMap[K] {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  if (cls) e.setAttribute('class', cls);
+  return e;
+}
+
+function text(content: string, attrs: Record<string, string | number>, cls: string): SVGTextElement {
+  const t = el('text', attrs, cls);
+  t.textContent = content;
+  return t;
+}
+
+/** Orthogonal route with rounded corners */
+function pathOf(pts: Point[], radius = 6): string {
+  if (pts.length < 2) return '';
+  let d = `M${pts[0].x},${pts[0].y}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p = pts[i - 1], c = pts[i], n = pts[i + 1];
+    const r = Math.min(radius, Math.hypot(c.x - p.x, c.y - p.y) / 2, Math.hypot(n.x - c.x, n.y - c.y) / 2);
+    const a = { x: c.x + Math.sign(p.x - c.x) * r, y: c.y + Math.sign(p.y - c.y) * r };
+    const b = { x: c.x + Math.sign(n.x - c.x) * r, y: c.y + Math.sign(n.y - c.y) * r };
+    d += ` L${a.x},${a.y} Q${c.x},${c.y} ${b.x},${b.y}`;
+  }
+  const last = pts[pts.length - 1];
+  return `${d} L${last.x},${last.y}`;
+}
+
+/** Point halfway along a poly-line */
+function midpoint(pts: Point[]): Point {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+  let left = total / 2;
+  for (let i = 1; i < pts.length; i++) {
+    const seg = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    if (left <= seg && seg > 0) {
+      const t = left / seg;
+      return { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t, y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t };
+    }
+    left -= seg;
+  }
+  return pts[0] ?? { x: 0, y: 0 };
+}
+
+export class Diagram {
+  readonly svg: SVGSVGElement;
+  private readonly viewport: SVGGElement;
+  private readonly groupLayer: SVGGElement;
+  private readonly edgeLayer: SVGGElement;
+  private readonly nodeLayer: SVGGElement;
+  private readonly events: DiagramEvents;
+  private nodeEls = new Map<string, SVGGElement>();
+  private edgeEls = new Map<string, SVGGElement>();
+  graph?: VGraph;
+  layout?: Layout;
+  transform: Transform = { k: 1, x: 0, y: 0 };
+  private selection: Selection;
+  private tween = 0;
+  private gestureTimer = 0;
+  private lastPointer: Point = { x: 0, y: 0 };
+
+  constructor(svg: SVGSVGElement, events: DiagramEvents) {
+    this.svg = svg;
+    this.events = events;
+    const defs = el('defs');
+    for (const status of ['same', 'added', 'removed', 'changed', 'selected']) {
+      for (const [suffix, d] of [['end', 'M0,0 L8,4 L0,8 Z'], ['start', 'M8,0 L0,4 L8,8 Z']] as const) {
+        const m = el('marker', {
+          id: `arrow-${status}-${suffix}`, markerWidth: 8, markerHeight: 8,
+          refX: suffix === 'end' ? 7.5 : 0.5, refY: 4, orient: 'auto', markerUnits: 'userSpaceOnUse',
+        });
+        m.append(el('path', { d }, `arrow ${status}`));
+        defs.append(m);
+      }
+    }
+    this.viewport = el('g');
+    this.groupLayer = el('g');
+    this.edgeLayer = el('g');
+    this.nodeLayer = el('g');
+    this.viewport.append(this.groupLayer, this.edgeLayer, this.nodeLayer);
+    svg.append(defs, this.viewport);
+    this.bind();
+  }
+
+  // -------------------------------------------------------------------------
+  // Viewport
+  // -------------------------------------------------------------------------
+
+  get size(): { w: number; h: number } {
+    const r = this.svg.getBoundingClientRect();
+    return { w: r.width || 1200, h: r.height || 800 };
+  }
+
+  setTransform(t: Transform, animate = false): void {
+    cancelAnimationFrame(this.tween);
+    if (!animate) {
+      this.transform = t;
+      this.applyTransform();
+      return;
+    }
+    const from = { ...this.transform }, start = performance.now(), duration = 320;
+    const step = (now: number) => {
+      const u = Math.min(1, (now - start) / duration);
+      const e = 1 - Math.pow(1 - u, 3);
+      // Interpolate scale geometrically so the zoom feels even
+      const k = from.k * Math.pow(t.k / from.k, e);
+      this.transform = { k, x: from.x + (t.x - from.x) * e, y: from.y + (t.y - from.y) * e };
+      this.applyTransform();
+      if (u < 1) this.tween = requestAnimationFrame(step);
+    };
+    this.tween = requestAnimationFrame(step);
+  }
+
+  private applyTransform(): void {
+    const { k, x, y } = this.transform;
+    this.viewport.setAttribute('transform', `translate(${x},${y}) scale(${k})`);
+    this.svg.classList.toggle('zoom-far', k < 0.3);
+    this.svg.classList.toggle('zoom-mid', k >= 0.3 && k < 0.55);
+  }
+
+  /** Transform that fits a world box in the viewport */
+  fitTransform(box: Box, opts: { margin?: number; maxScale?: number; minScale?: number } = {}): Transform {
+    const { w, h } = this.size;
+    const margin = opts.margin ?? 40;
+    let k = Math.min((w - margin * 2) / box.w, (h - margin * 2) / box.h);
+    k = Math.max(opts.minScale ?? 0.05, Math.min(opts.maxScale ?? 1.6, k));
+    return { k, x: w / 2 - (box.x + box.w / 2) * k, y: h / 2 - (box.y + box.h / 2) * k };
+  }
+
+  toWorld(p: Point): Point {
+    const { k, x, y } = this.transform;
+    return { x: (p.x - x) / k, y: (p.y - y) / k };
+  }
+
+  screenBox(b: Box): Box {
+    const { k, x, y } = this.transform;
+    return { x: b.x * k + x, y: b.y * k + y, w: b.w * k, h: b.h * k };
+  }
+
+  get pointer(): Point {
+    return this.lastPointer;
+  }
+
+  // -------------------------------------------------------------------------
+  // Rendering
+  // -------------------------------------------------------------------------
+
+  render(graph: VGraph, layout: Layout, animate: boolean): void {
+    this.graph = graph;
+    this.layout = layout;
+    this.svg.classList.toggle('animate', animate);
+
+    // Nodes: reuse elements so positions can transition
+    const seen = new Set<string>();
+    const visit = (n: VNode) => {
+      seen.add(n.id);
+      const box = layout.boxes.get(n.id)!;
+      const open = n.kind === 'group' && !n.collapsed;
+      const signature = `${n.kind}|${n.collapsed}|${n.level}|${box.w}|${box.h}|${n.status}|${n.label}|${n.sublabel}|${n.ports.map(p => p.name + p.edge[0]).join(',')}|${JSON.stringify(n.badge)}`;
+      let g = this.nodeEls.get(n.id);
+      const layer = open ? this.groupLayer : this.nodeLayer;
+      if (!g || g.dataset.signature !== signature || g.parentNode !== layer) {
+        const fresh = this.drawNode(n, box);
+        fresh.dataset.signature = signature;
+        if (g) {
+          // Start from the old position so the move still animates
+          fresh.style.transform = g.style.transform;
+          g.remove();
+        } else if (animate) fresh.classList.add('enter');
+        g = fresh;
+        this.nodeEls.set(n.id, g);
+        layer.append(g);
+        // Force a style flush so the transition below runs
+        if (animate) void g.getBoundingClientRect();
+      }
+      g.style.transform = `translate(${box.x}px, ${box.y}px)`;
+      for (const c of n.children) visit(c);
+    };
+    visit(graph.root);
+    for (const [id, g] of this.nodeEls) {
+      if (!seen.has(id)) { g.remove(); this.nodeEls.delete(id); }
+    }
+    // Open groups must be ordered outermost first so nested ones draw on top
+    const order = [...graph.nodes.values()].filter(n => n.kind === 'group' && !n.collapsed).sort((a, b) => a.depth - b.depth);
+    for (const n of order) this.groupLayer.append(this.nodeEls.get(n.id)!);
+
+    // Edges: redrawn every time
+    this.edgeLayer.replaceChildren();
+    this.edgeEls.clear();
+    for (const e of graph.edges) {
+      const pts = layout.routes.get(e.id);
+      if (!pts || pts.length < 2) continue;
+      const g = this.drawEdge(e, pts);
+      this.edgeEls.set(e.id, g);
+      this.edgeLayer.append(g);
+    }
+    this.applySelection();
+  }
+
+  private drawNode(n: VNode, box: Box): SVGGElement {
+    const g = el('g', {}, `node ${n.kind} status-${n.status}`);
+    g.dataset.id = n.id;
+    if (n.kind === 'group' && !n.collapsed) {
+      g.classList.add('open', `kind-${n.group!.kind}`);
+      g.append(el('rect', { width: box.w, height: box.h, rx: 12 }, 'frame'));
+      g.append(el('rect', { width: box.w, height: SIZES.groupTitle, rx: 12 }, 'title-hit'));
+      const title = text(n.label, { x: 16, y: 23 }, 'group-title');
+      g.append(title);
+      this.badges(g, n, 16 + n.label.length * 8.6 + 14, 11);
+    } else if (n.kind === 'group') {
+      g.classList.add('collapsed', `kind-${n.group!.kind}`);
+      g.append(el('rect', { x: 5, y: 5, width: box.w, height: box.h, rx: 10 }, 'stack'));
+      g.append(el('rect', { width: box.w, height: box.h, rx: 10 }, 'frame'));
+      g.append(text(n.label, { x: 18, y: 29 }, 'group-name'));
+      g.append(text(n.sublabel, { x: 18, y: 49 }, 'sub'));
+      this.badges(g, n, box.w - 12, 12, true);
+    } else {
+      const i = n.instance!;
+      g.classList.add(`kind-${i.kind}`);
+      g.append(el('rect', { width: box.w, height: box.h, rx: 6 }, 'frame'));
+      g.append(el('path', { d: `M0,6 a6,6 0 0 1 6,-6 h0 v${box.h} h0 a6,6 0 0 1 -6,-6 z` }, 'accent'));
+      g.append(text(n.label, { x: 16, y: 20 }, 'name'));
+      g.append(text(n.sublabel, { x: 16, y: 35 }, 'sub'));
+      const kind = text(i.kind[0].toUpperCase(), { x: box.w - 10, y: 18, 'text-anchor': 'end' }, 'kind-letter');
+      const tip = el('title');
+      tip.textContent = `${i.kind} component`;
+      kind.append(tip);
+      g.append(kind);
+      if (n.ports.length) {
+        g.append(el('line', { x1: 0, x2: box.w, y1: SIZES.portHeader - 4, y2: SIZES.portHeader - 4 }, 'divider'));
+        for (const p of n.ports) {
+          const left = p.edge === 'left';
+          const row = el('g', {}, `port status-${p.port.status} port-${p.port.kind} port-${p.side}`);
+          row.dataset.port = p.id;
+          row.append(el('rect', { x: left ? -8 : box.w, y: p.y - 4, width: 8, height: 8, rx: 1.5 }, 'pin'));
+          const label = text('', { x: left ? SIZES.portPad : box.w - SIZES.portPad, y: p.y + 3.5, 'text-anchor': left ? 'start' : 'end' }, 'port-label');
+          const name = el('tspan');
+          name.textContent = p.port.size > 1 ? `${p.name}[${p.port.size}]` : p.name;
+          const detail = el('tspan', { dx: 6 }, 'port-detail');
+          detail.textContent = n.level >= 3 ? portDetail(p.port) : '';
+          if (left) label.append(name, detail); else { detail.setAttribute('dx', '0'); name.setAttribute('dx', '6'); label.append(detail, name); }
+          row.append(label);
+          const tipEl = el('title');
+          tipEl.textContent = [`${p.name}: ${portDetail(p.port)}`, p.port.annotation, ...p.port.changes].filter(Boolean).join('\n');
+          row.append(tipEl);
+          g.append(row);
+        }
+      }
+    }
+    return g;
+  }
+
+  private badges(g: SVGGElement, n: VNode, x: number, y: number, rightAligned = false): void {
+    const parts: [string, string][] = [];
+    if (n.badge.added) parts.push([`+${n.badge.added}`, 'added']);
+    if (n.badge.removed) parts.push([`−${n.badge.removed}`, 'removed']);
+    if (n.badge.changed) parts.push([`~${n.badge.changed}`, 'changed']);
+    if (!parts.length) return;
+    const widths = parts.map(([t]) => t.length * 7 + 10);
+    let cursor = rightAligned ? x - widths.reduce((a, b) => a + b + 4, -4) : x;
+    parts.forEach(([label, cls], i) => {
+      const chip = el('g', {}, `chip ${cls}`);
+      chip.append(el('rect', { x: cursor, y, width: widths[i], height: 16, rx: 8 }));
+      chip.append(text(label, { x: cursor + widths[i] / 2, y: y + 11.5, 'text-anchor': 'middle' }, 'chip-text'));
+      g.append(chip);
+      cursor += widths[i] + 4;
+    });
+  }
+
+  private drawEdge(e: VEdge, pts: Point[]): SVGGElement {
+    const bundle = !e.from.port && !e.to.port;
+    const g = el('g', {}, `edge status-${e.status}${bundle ? ' bundle' : ''}`);
+    g.dataset.id = e.id;
+    const d = pathOf(pts);
+    const count = e.connections.length;
+    const width = bundle ? Math.min(6, 1.4 + Math.log2(count) * 0.9) : 1.3;
+    g.append(el('path', { d }, 'hit'));
+    const line = el('path', { d, 'stroke-width': width, 'marker-end': `url(#arrow-${e.status}-end)` }, 'line');
+    if (bundle && e.reverse > 0) line.setAttribute('marker-start', `url(#arrow-${e.status}-start)`);
+    g.append(line);
+    if (count > 1 || e.added || e.removed) {
+      const m = midpoint(pts);
+      const parts: [string, string][] = [];
+      if (count > 1) parts.push([String(count), 'count']);
+      if (e.status === 'changed' || (count > 1 && e.status !== 'same')) {
+        if (e.added) parts.push([`+${e.added}`, 'added']);
+        if (e.removed) parts.push([`−${e.removed}`, 'removed']);
+      }
+      if (parts.length) {
+        const label = el('g', {}, 'edge-label');
+        const w = parts.reduce((a, [t]) => a + t.length * 6.4 + 5, 5);
+        label.append(el('rect', { x: m.x - w / 2, y: m.y - 8, width: w, height: 16, rx: 8 }));
+        const t = el('text', { x: m.x - w / 2 + 5, y: m.y + 3.8 });
+        parts.forEach(([s, cls], i) => {
+          const span = el('tspan', i ? { dx: 5 } : {}, cls);
+          span.textContent = s;
+          t.append(span);
+        });
+        label.append(t);
+        g.append(label);
+      }
+    }
+    const tip = el('title');
+    const shown = e.connections.slice(0, 12).map(c =>
+      `${c.from.instance}.${c.from.port}${c.from.index !== undefined ? `[${c.from.index}]` : ''} → ${c.to.instance}.${c.to.port}${c.to.index !== undefined ? `[${c.to.index}]` : ''}`);
+    tip.textContent = shown.join('\n') + (count > 12 ? `\n… and ${count - 12} more` : '');
+    g.append(tip);
+    return g;
+  }
+
+  // -------------------------------------------------------------------------
+  // Selection and highlighting
+  // -------------------------------------------------------------------------
+
+  select(sel: Selection): void {
+    this.selection = sel;
+    this.applySelection();
+  }
+
+  /** Highlights a set of nodes and edges (used by the change list) */
+  highlight(nodes: Set<string>, edges: Set<string>): void {
+    this.svg.classList.toggle('has-focus', nodes.size + edges.size > 0);
+    for (const [id, g] of this.nodeEls) g.classList.toggle('focus', nodes.has(id));
+    for (const [id, g] of this.edgeEls) g.classList.toggle('focus', edges.has(id));
+  }
+
+  private applySelection(): void {
+    const sel = this.selection;
+    const nodes = new Set<string>(), edges = new Set<string>();
+    if (sel && this.graph) {
+      if (sel.kind === 'node' && this.graph.nodes.has(sel.id)) {
+        nodes.add(sel.id);
+        const inside = (id: string) => {
+          for (let n = this.graph!.nodes.get(id); n; n = n.parent) if (n.id === sel.id) return true;
+          return false;
+        };
+        for (const e of this.graph.edges) {
+          if (inside(e.from.node) || inside(e.to.node)) { edges.add(e.id); nodes.add(e.from.node); nodes.add(e.to.node); }
+        }
+      } else if (sel.kind === 'edge') {
+        const e = this.graph.edges.find(x => x.id === sel.id);
+        if (e) { edges.add(e.id); nodes.add(e.from.node); nodes.add(e.to.node); }
+      }
+    }
+    this.svg.classList.toggle('has-selection', nodes.size + edges.size > 0);
+    for (const [id, g] of this.nodeEls) {
+      g.classList.toggle('selected', sel?.kind === 'node' && sel.id === id);
+      g.classList.toggle('related', nodes.has(id));
+    }
+    for (const [id, g] of this.edgeEls) {
+      const on = edges.has(id);
+      g.classList.toggle('related', on);
+      if (on) this.edgeLayer.append(g);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Input
+  // -------------------------------------------------------------------------
+
+  private settle(direction: 'in' | 'out' | 'pan'): void {
+    clearTimeout(this.gestureTimer);
+    this.gestureTimer = window.setTimeout(() => this.events.onGesture(direction, this.lastPointer), 140);
+  }
+
+  zoomBy(factor: number, at?: Point): void {
+    const { w, h } = this.size;
+    const p = at ?? { x: w / 2, y: h / 2 };
+    const k = Math.max(0.04, Math.min(4, this.transform.k * factor));
+    const f = k / this.transform.k;
+    this.setTransform({ k, x: p.x - (p.x - this.transform.x) * f, y: p.y - (p.y - this.transform.y) * f });
+    this.settle(factor > 1 ? 'in' : 'out');
+  }
+
+  private bind(): void {
+    const svg = this.svg;
+    const local = (ev: MouseEvent): Point => {
+      const r = svg.getBoundingClientRect();
+      return { x: ev.clientX - r.left, y: ev.clientY - r.top };
+    };
+    svg.addEventListener('wheel', ev => {
+      ev.preventDefault();
+      this.lastPointer = local(ev);
+      const unit = ev.deltaMode === 1 ? 0.05 : ev.ctrlKey ? 0.01 : 0.0022;
+      this.zoomBy(Math.exp(-ev.deltaY * unit), this.lastPointer);
+    }, { passive: false });
+
+    let drag: { start: Point; origin: Transform; moved: boolean } | undefined;
+    svg.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0) return;
+      drag = { start: { x: ev.clientX, y: ev.clientY }, origin: { ...this.transform }, moved: false };
+      svg.setPointerCapture(ev.pointerId);
+    });
+    svg.addEventListener('pointermove', ev => {
+      this.lastPointer = local(ev);
+      if (!drag) return;
+      const dx = ev.clientX - drag.start.x, dy = ev.clientY - drag.start.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      drag.moved = true;
+      svg.classList.add('panning');
+      this.setTransform({ k: drag.origin.k, x: drag.origin.x + dx, y: drag.origin.y + dy });
+    });
+    const finish = (ev: PointerEvent) => {
+      if (!drag) return;
+      const moved = drag.moved;
+      drag = undefined;
+      svg.classList.remove('panning');
+      if (moved) { this.settle('pan'); return; }
+      // A click: pointer capture retargets the event, so hit-test by position
+      const target = document.elementFromPoint(ev.clientX, ev.clientY);
+      const edge = target?.closest<SVGGElement>('g.edge');
+      const node = target?.closest<SVGGElement>('g.node');
+      if (edge) this.events.onSelect({ kind: 'edge', id: edge.dataset.id! });
+      else if (node) this.events.onSelect({ kind: 'node', id: node.dataset.id! });
+      else this.events.onSelect(undefined);
+    };
+    svg.addEventListener('pointerup', finish);
+    svg.addEventListener('pointercancel', () => { drag = undefined; svg.classList.remove('panning'); });
+    svg.addEventListener('dblclick', ev => {
+      const node = (ev.target as Element).closest<SVGGElement>('g.node.group');
+      if (node) { ev.preventDefault(); this.events.onOpen(node.dataset.id!); }
+    });
+  }
+}

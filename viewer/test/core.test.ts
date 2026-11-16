@@ -1,0 +1,276 @@
+import { describe, expect, it } from 'vitest';
+import { buildGroups, toSidecar, type Sidecar } from '../src/core/groups.ts';
+import { layoutGraph, layoutWithPortSides } from '../src/core/layout.ts';
+import { unify } from '../src/core/unified.ts';
+import { buildView, type Level, type ViewState } from '../src/core/view.ts';
+import { loadModel } from './helpers.ts';
+
+const base = loadModel('base');
+const next = loadModel('next');
+
+function state(levels: [string, Level][] = [], hidden: string[] = []): ViewState {
+  return { levels: new Map(levels), hiddenLayers: new Set(hidden), side: 'unified', changesOnly: false };
+}
+
+describe('unify', () => {
+  it('marks everything as unchanged for a single model', () => {
+    const u = unify(base);
+    expect(u.isDiff).toBe(false);
+    expect(u.changes).toHaveLength(0);
+    expect(u.instances).toHaveLength(86);
+    expect(u.connections.every(c => c.status === 'same')).toBe(true);
+  });
+
+  it('finds the edits between the two Kestrel versions', () => {
+    const u = unify(next, base);
+    const loud = u.changes.filter(c => !c.quiet);
+    const titles = (category: string, kind: string) =>
+      loud.filter(c => c.category === category && c.kind === kind).map(c => c.title).sort();
+
+    expect(titles('instance', 'added')).toEqual(['Kestrel.propValveGpio', 'Kestrel.thrusterController']);
+    expect(titles('instance', 'removed')).toEqual(['Kestrel.antennaDeployer', 'Kestrel.antennaGpio']);
+    expect(titles('instance', 'changed')).toEqual(['Gnc.attitudeController', 'Kestrel.faultMonitor']);
+    expect(titles('component', 'changed')).toEqual([
+      'Eps.PowerManager', 'Gnc.GuidanceManager', 'Gnc.SunSensor', 'Payload.Imager',
+    ]);
+    expect(titles('connection', 'rewired')).toHaveLength(1);
+    expect(titles('connection', 'rewired')[0]).toContain('Kestrel.payloadSpi.SpiWriteRead');
+    expect(titles('connection', 'removed')).toContain('Eps.pdu.faultOut[0] → Kestrel.faultMonitor.faultIn[5]');
+    expect(titles('connection', 'added')).toContain('Gnc.sunSensor.sunOut[1] → Gnc.guidance.sunIn[0]');
+  });
+
+  it('treats port index shifts as quiet changes', () => {
+    const u = unify(next, base);
+    const shifted = u.changes.find(c => c.kind === 'renumbered' && c.title.includes('Kestrel.xband.schedIn'));
+    expect(shifted?.quiet).toBe(true);
+    expect(shifted?.detail[0]).toContain('[8] → [9]');
+  });
+
+  it('reports no changes when a model is compared with itself', () => {
+    expect(unify(base, base).changes).toHaveLength(0);
+  });
+});
+
+describe('groups', () => {
+  const u = unify(base);
+
+  it('uses subtopologies as groups and nests them', () => {
+    const t = buildGroups(u);
+    const labels = t.root.children.map(g => g.label);
+    expect(labels).toEqual(expect.arrayContaining(['CdhCore', 'ComCcsds', 'DataProducts', 'Eps', 'FileHandling', 'Gnc']));
+    expect(t.groupOf.get('ComCcsds.framer')?.label).toBe('TmTcFraming');
+    expect(t.groupOf.get('ComCcsds.framer')?.parent?.parent?.label).toBe('ComCcsds');
+  });
+
+  it('groups deployment-level instances by namespace and connectivity', () => {
+    const t = buildGroups(u);
+    expect(t.groupOf.get('Kestrel.thermalController')?.label).toBe('Thermal');
+    expect(t.groupOf.get('Kestrel.heaterBatteryGpio')?.label).toBe('Thermal');
+    expect(t.groupOf.get('Kestrel.frameBufferManager')?.label).toBe('Payload');
+    expect(t.groupOf.get('Kestrel.rg1Hz')?.label).toBe('Rate groups');
+    expect(t.root.instances).toHaveLength(0);
+  });
+
+  it('applies sidecar rules before the heuristics', () => {
+    const sidecar: Sidecar = {
+      version: 1,
+      groups: [
+        { name: 'Heaters', match: [{ instance: 'heater*' }] },
+        { name: 'Fault protection', match: [{ component: 'Fsw.*' }, { connectedTo: 'watchdog' }] },
+      ],
+    };
+    const t = buildGroups(u, sidecar);
+    expect(t.groupOf.get('Kestrel.heaterPayload')?.label).toBe('Heaters');
+    expect(t.groupOf.get('Kestrel.heaterPayloadGpio')?.label).toBe('Heaters');
+    expect(t.groupOf.get('Kestrel.watchdogGpio')?.label).toBe('Fault protection');
+    expect(t.groupOf.get('Kestrel.thermalController')?.label).toBe('Thermal');
+    // Rules never pull instances out of a subtopology
+    expect(t.groupOf.get('Gnc.imu')?.label).toBe('Gnc');
+  });
+
+  it('round-trips the automatic grouping through a sidecar file', () => {
+    const auto = buildGroups(u);
+    const again = buildGroups(u, { ...toSidecar(auto, u), auto: false });
+    for (const i of u.instances) {
+      expect(again.groupOf.get(i.name)?.label, i.name).toBe(auto.groupOf.get(i.name)?.label);
+    }
+  });
+});
+
+describe('view', () => {
+  const u = unify(base);
+  const tree = buildGroups(u);
+  const infrastructure = u.layers.filter(l => l.kind !== 'graph').map(l => l.name);
+
+  it('shows one box per group at the top level and bundles connections', () => {
+    const v = buildView(u, tree, state([], infrastructure));
+    expect(v.root.children.every(n => n.kind === 'group' && n.collapsed)).toBe(true);
+    expect(v.root.children).toHaveLength(tree.root.children.length);
+    // One bundle per pair of groups, however many connections it carries
+    const pairs = new Set(v.edges.map(e => [e.from.node, e.to.node].sort().join('|')));
+    expect(pairs.size).toBe(v.edges.length);
+    const total = v.edges.reduce((n, e) => n + e.connections.length, 0);
+    expect(total).toBeGreaterThan(v.edges.length);
+  });
+
+  it('opens a group into components without ports at level 1', () => {
+    const gnc = tree.root.children.find(g => g.label === 'Gnc')!;
+    const v = buildView(u, tree, state([[gnc.id, 1]], infrastructure));
+    const node = v.nodes.get(gnc.id)!;
+    expect(node.collapsed).toBe(false);
+    expect(node.children).toHaveLength(19);
+    expect(node.children.every(c => c.ports.length === 0)).toBe(true);
+    const between = v.edges.filter(e => e.from.node === 'Gnc.attitudeController' && e.to.node === 'Gnc.magnetorquers');
+    expect(between).toHaveLength(1);
+    expect(between[0].connections).toHaveLength(3);
+  });
+
+  it('draws individual port-to-port connections at level 2', () => {
+    const gnc = tree.root.children.find(g => g.label === 'Gnc')!;
+    const v = buildView(u, tree, state([[gnc.id, 2]], infrastructure));
+    const controller = v.nodes.get('Gnc.attitudeController')!;
+    expect(controller.ports.map(p => p.name)).toEqual(expect.arrayContaining(['torqueOut', 'dipoleOut', 'attitudeIn']));
+    // Infrastructure ports stay hidden while their layers are off
+    expect(controller.ports.some(p => p.name === 'cmdIn')).toBe(false);
+    const e = v.edges.find(x => x.from.port === 'Gnc.attitudeController::torqueOut' && x.to.port === 'Gnc.rw2::torqueIn');
+    expect(e?.connections).toHaveLength(1);
+  });
+
+  it('lays out every visible node and edge', async () => {
+    const levels = [...tree.byId.values()].map(g => [g.id, 2] as [string, Level]);
+    const v = buildView(u, tree, state(levels, infrastructure));
+    const l = await layoutGraph(v);
+    for (const id of v.nodes.keys()) expect(l.boxes.has(id), id).toBe(true);
+    for (const e of v.edges) expect(l.routes.get(e.id)?.length ?? 0, e.id).toBeGreaterThanOrEqual(2);
+    // Children sit inside their parents
+    for (const n of v.nodes.values()) {
+      if (!n.parent) continue;
+      const b = l.boxes.get(n.id)!, p = l.boxes.get(n.parent.id)!;
+      expect(b.x >= p.x && b.y >= p.y && b.x + b.w <= p.x + p.w + 0.5 && b.y + b.h <= p.y + p.h + 0.5, n.id).toBe(true);
+    }
+  });
+});
+
+describe('comparison view', () => {
+  const u = unify(next, base);
+  const tree = buildGroups(u);
+  const infrastructure = u.layers.filter(l => l.kind !== 'graph').map(l => l.name);
+
+  it('rolls changes up into group badges', () => {
+    const v = buildView(u, tree, state([], infrastructure));
+    const badge = (label: string) => v.root.children.find(n => n.label === label)!.badge;
+    expect(badge('Prop').added).toBe(2);
+    expect(badge('Comms').removed).toBe(2);
+    expect(badge('Gnc').changed).toBeGreaterThanOrEqual(3);
+  });
+
+  it('hides added elements on the before side and removed ones on the after side', () => {
+    const before = buildView(u, tree, { ...state([], infrastructure), side: 'before' });
+    const after = buildView(u, tree, { ...state([], infrastructure), side: 'after' });
+    expect(before.root.children.some(n => n.label === 'Prop')).toBe(false);
+    expect(after.root.children.some(n => n.label === 'Prop')).toBe(true);
+    expect(after.repOf.has('Kestrel.antennaDeployer')).toBe(false);
+  });
+
+  it('keeps only changed elements in changes-only mode', () => {
+    const levels = [...tree.byId.values()].map(g => [g.id, 1] as [string, Level]);
+    const v = buildView(u, tree, { ...state(levels, infrastructure), changesOnly: true });
+    const shown = [...v.nodes.values()].filter(n => n.kind === 'instance').map(n => n.id);
+    expect(shown).toContain('Kestrel.thrusterController');
+    expect(shown).toContain('Gnc.sunSensor');
+    expect(shown).not.toContain('Gnc.rw0');
+  });
+});
+
+describe('lunar lander system', () => {
+  const u = unify(loadModel('heron-next'), loadModel('heron'));
+  const tree = buildGroups(u);
+  const loud = u.changes.filter(c => !c.quiet);
+
+  it('nests the navigation subtopology inside guidance and control', () => {
+    const nav = tree.groupOf.get('Nav.navFilter')!;
+    expect(nav.label).toBe('Nav');
+    expect(nav.parent?.label).toBe('Gnc');
+    expect(tree.root.instances).toHaveLength(0);
+  });
+
+  it('reports a move to a newly added bus as a rewire', () => {
+    const rewired = loud.filter(c => c.kind === 'rewired').map(c => c.title).sort();
+    expect(rewired).toHaveLength(2);
+    expect(rewired[0]).toContain('Nav.hazardCamera.spiOut[0]: Nav.navSpi.SpiWriteRead[0] → Nav.cameraSpi.SpiWriteRead[0]');
+  });
+
+  it('reports the added, removed and changed components', () => {
+    const titles = (kind: string) => loud.filter(c => c.category === 'instance' && c.kind === kind).map(c => c.title).sort();
+    expect(titles('added')).toEqual(['Nav.altimeterB', 'Nav.cameraSpi']);
+    expect(titles('removed')).toEqual(['Payloads.adhesionExperiment']);
+    expect(titles('changed')).toEqual(['Gnc.descentGuidance', 'Nav.navFilter']);
+    expect(loud.some(c => c.category === 'topology' && c.detail.includes('port added: rcsInhibitIn'))).toBe(true);
+  });
+
+  it('lays out the whole system with ports', async () => {
+    const levels = [...tree.byId.values()].map(g => [g.id, 2] as [string, Level]);
+    const hidden = u.layers.filter(l => l.kind !== 'graph').map(l => l.name);
+    const v = buildView(u, tree, state(levels, hidden));
+    const l = await layoutGraph(v);
+    for (const e of v.edges) expect(l.routes.get(e.id)?.length ?? 0, e.id).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('port sides', () => {
+  const u = unify(loadModel('base'));
+  const tree = buildGroups(u);
+  const hidden = u.layers.filter(l => l.kind !== 'graph').map(l => l.name);
+  const levels = [...tree.byId.values()].map(g => [g.id, 2] as [string, Level]);
+
+  it('puts a reply port on the side facing its peer so the line runs directly', async () => {
+    const v = buildView(u, tree, state(levels, hidden));
+    const { layout, moved } = await layoutWithPortSides(v);
+    expect(moved).toBeGreaterThan(0);
+    // imageCompressor talks to dpMgr on its right; the reply port must face it
+    const compressor = v.nodes.get('Kestrel.imageCompressor')!;
+    const dpMgr = v.nodes.get('DataProducts.dpMgr')!;
+    const a = layout.boxes.get(compressor.id)!, b = layout.boxes.get(dpMgr.id)!;
+    const reply = v.edges.find(e => e.from.port === 'DataProducts.dpMgr::productResponseOut' && e.to.port === 'Kestrel.imageCompressor::productRecvIn')!;
+    const route = layout.routes.get(reply.id)!;
+    const leftmost = Math.min(a.x, b.x), rightmost = Math.max(a.x + a.w, b.x + b.w);
+    // The whole route stays between the two components
+    for (const p of route) expect(p.x >= leftmost - 1 && p.x <= rightmost + 1, JSON.stringify(p)).toBe(true);
+    const recv = compressor.ports.find(p => p.name === 'productRecvIn')!;
+    expect(recv.edge).toBe(a.x < b.x ? 'right' : 'left');
+    // All four connections between the pair are drawn
+    const between = v.edges.filter(e => [e.from.node, e.to.node].sort().join() === [compressor.id, dpMgr.id].sort().join());
+    expect(between).toHaveLength(4);
+  });
+
+  it('keeps every port on a row of its own', async () => {
+    const v = buildView(u, tree, state(levels, hidden));
+    await layoutWithPortSides(v);
+    for (const n of v.nodes.values()) {
+      for (const edge of ['left', 'right']) {
+        const ys = n.ports.filter(p => p.edge === edge).map(p => p.y);
+        expect(new Set(ys).size, n.id).toBe(ys.length);
+        for (const y of ys) expect(y < n.height, n.id).toBe(true);
+      }
+    }
+  });
+});
+
+describe('layout robustness', () => {
+  it('lays out every single-group ports view of both systems', async () => {
+    for (const side of ['base', 'heron'] as const) {
+      const u = unify(loadModel(side));
+      const tree = buildGroups(u);
+      const hidden = u.layers.filter(l => l.kind !== 'graph').map(l => l.name);
+      for (const g of tree.root.children) {
+        // Open one top-level group and everything inside it
+        const inside: [string, Level][] = [];
+        const open = (x: typeof g) => { inside.push([x.id, 2]); x.children.forEach(open); };
+        open(g);
+        const v = buildView(u, tree, state(inside, hidden));
+        const { layout } = await layoutWithPortSides(v);
+        for (const e of v.edges) expect(layout.routes.get(e.id)?.length ?? 0, `${side} ${g.label} ${e.id}`).toBeGreaterThanOrEqual(2);
+      }
+    }
+  });
+});
