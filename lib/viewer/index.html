@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>F´ Topology Viewer</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect x=%271%27 y=%273%27 width=%276%27 height=%274%27 rx=%271%27 fill=%27%232563eb%27/%3E%3Crect x=%279%27 y=%279%27 width=%276%27 height=%274%27 rx=%271%27 fill=%27%232563eb%27/%3E%3Cpath d=%27M7 5h2v6%27 fill=%27none%27 stroke=%27%237d8798%27/%3E%3C/svg%3E">
-  <script type="module" crossorigin src="./assets/index-BHLAJF6X.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-HHz5LQmb.css">
+  <script type="module" crossorigin src="./assets/index-87U22wmt.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-DUY1eNWz.css">
 </head>
 <body>
   <header id="top">
@@ -25,6 +25,7 @@
       <button data-mode="components">Components</button>
       <button data-mode="ports">Ports</button>
     </div>
+    <label class="check" id="fixed-wrap" title="Inputs always on the left of a component and outputs on the right. When off, a port sits on the side its connections come from, which keeps lines short and stops them looping around components."><input type="checkbox" id="fixed-ports"> Inputs left, outputs right</label>
     <div class="search">
       <input id="search" type="search" placeholder="Find a component or group  ( / )" autocomplete="off" spellcheck="false">
       <ul id="results" hidden></ul>
