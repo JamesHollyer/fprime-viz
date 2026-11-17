@@ -65,8 +65,15 @@ Use the `release` branch for this, not `main`: `main` is the source and does not
 until it is built. The tool is not part of the F Prime build; it only has to be checked
 out.
 
-**As a VS Code extension.** `tools/package-vscode.sh` writes a `.vsix` file that carries
-the whole tool; install it with *Extensions › … › Install from VSIX…*. It adds *Visualize
+**As a VS Code extension.** The `release` branch carries the extension as
+`fprime-viz.vsix`. From a clone or submodule of that branch, install or update it with:
+
+```sh
+fprime-viz/bin/install-vscode-extension
+```
+
+or in VS Code with *Extensions › … › Install from VSIX…*. (From the source,
+`tools/package-vscode.sh` writes the same file.) The extension carries the whole tool. It adds *Visualize
 Topology* and *Compare Topology with Git Revision…* to the Explorer's right-click menu
 and the Command Palette, shows the diagram in an editor panel, and opens the `.fpp`
 source of whatever you click (see [vscode/README.md](vscode/README.md)). It needs only

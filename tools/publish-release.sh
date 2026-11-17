@@ -4,8 +4,9 @@
 #
 #   git clone -b release <url> fprime-viz && fprime-viz/bin/fprime-viz view <deployment>
 #
-# The branch holds exactly what the release tarball holds, one commit per release, and
-# shares no history with main. Run from a clean main checkout:
+# The branch holds what the release tarball holds plus the VS Code extension
+# (fprime-viz.vsix, installed with bin/install-vscode-extension), one commit per
+# release, and shares no history with main. Run from a clean main checkout:
 #
 #   tools/publish-release.sh          builds the package and commits it to `release`
 #
@@ -21,7 +22,7 @@ source_commit="$(git rev-parse --short HEAD)"
 ! git rev-parse -q --verify "refs/tags/v$version-release" >/dev/null \
   || { echo "v$version is already published; raise the version in viewer/package.json" >&2; exit 1; }
 
-tools/package.sh
+tools/package-vscode.sh   # builds the package too
 fpp="$(cat tools/bin/fpp.version)"
 name="fprime-viz-$version-fpp$fpp"
 
@@ -44,7 +45,25 @@ cat > "$work/tree/.gitattributes" <<'EOF'
 # The launchers are shell scripts: keep Unix line endings, also when cloned on Windows
 * text=auto eol=lf
 *.jar binary
+*.vsix binary
 EOF
+# The VS Code extension, under a name that stays the same from release to release,
+# and a script that installs it
+cp "release/fprime-viz-vscode-$version-fpp$fpp.vsix" "$work/tree/fprime-viz.vsix"
+cat > "$work/tree/bin/install-vscode-extension" <<'EOF'
+#!/bin/sh
+# Installs (or updates) the fprime-viz extension in VS Code. Under WSL, run it in a WSL
+# terminal so that the extension lands on the WSL side, where the project is.
+here="$(cd "$(dirname "$0")" && pwd)"
+command -v code >/dev/null 2>&1 || {
+  echo "the 'code' command was not found; in VS Code use Extensions > ... > Install from VSIX" >&2
+  echo "and choose $here/../fprime-viz.vsix" >&2
+  exit 1
+}
+code --install-extension "$here/../fprime-viz.vsix" --force \
+  && echo "Installed. Reload the VS Code window, then right-click a deployment folder > Visualize Topology."
+EOF
+chmod +x "$work/tree/bin/install-vscode-extension"
 echo "$version" > "$work/tree/VERSION"
 
 git -C "$work/tree" add -A
