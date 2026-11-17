@@ -2,7 +2,7 @@
 // fprime-viz: export topology models, open the viewer, and summarise changes.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { release, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
@@ -265,6 +265,17 @@ function inputsAtRevision(project: string, ref: string, current: Inputs): { inpu
   const old = mkdtempSync(join(tmpdir(), 'fprime-viz-base-'));
   const archive = execFileSync('git', ['-C', top, 'archive', ref, '--', '*.fpp', '*.fppi'], { maxBuffer: 1 << 29 });
   execFileSync('tar', ['-x', '-C', old], { input: archive });
+  // Generated include files (git-ignored, written into the source tree by the build)
+  // are not in the archive, but files at the revision include them. The revision's own
+  // version cannot be had without building it, so the current one stands in.
+  const generated = git(top, 'ls-files', '--others', '--ignored', '--exclude-standard', '--', '*.fppi')
+    .split('\n').filter(rel => rel.endsWith('.fppi') && !/(^|\/)build-(fprime-automatic-[^/]*|artifacts)\//.test(rel));
+  for (const rel of generated) {
+    const to = join(old, rel);
+    if (existsSync(to)) continue;
+    mkdirSync(dirname(to), { recursive: true });
+    try { copyFileSync(join(top, rel), to); } catch { /* unreadable: the analysis reports it if it matters */ }
+  }
 
   // Submodules (usually the framework) are not part of the archive: their files are read
   // from the working tree, which is only right if the revision pins the same commit
