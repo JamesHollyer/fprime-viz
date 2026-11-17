@@ -54,5 +54,5 @@ Packaged from main at $source_commit by tools/publish-release.sh."
 git -C "$work/tree" tag -a "v$version-release" -m "fprime-viz $version, packaged (FPP $fpp)"
 git rev-parse -q --verify "refs/tags/v$version" >/dev/null || git tag -a "v$version" -m "fprime-viz $version (FPP $fpp)"
 
-echo "Published $version to the release branch ($(git rev-parse --short release))."
+echo "Published $version to the release branch ($(git rev-parse --short refs/heads/release))."
 echo "To push:  git push origin main release v$version v$version-release"
