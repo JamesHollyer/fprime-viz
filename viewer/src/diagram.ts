@@ -423,6 +423,7 @@ export class Diagram {
     }, { passive: false });
 
     let drag: { start: Point; origin: Transform; moved: boolean } | undefined;
+    let lastClick: { time: number; x: number; y: number } | undefined;
     svg.addEventListener('pointerdown', ev => {
       if (ev.button !== 0) return;
       drag = { start: { x: ev.clientX, y: ev.clientY }, origin: { ...this.transform }, moved: false };
@@ -447,15 +448,18 @@ export class Diagram {
       const target = document.elementFromPoint(ev.clientX, ev.clientY);
       const edge = target?.closest<SVGGElement>('g.edge');
       const node = target?.closest<SVGGElement>('g.node');
+      // Double-click on a group opens or closes it. The browser's own dblclick event
+      // is not used: with pointer capture it does not fire reliably.
+      const now = performance.now();
+      const double = lastClick && now - lastClick.time < 400 && Math.hypot(ev.clientX - lastClick.x, ev.clientY - lastClick.y) < 6;
+      lastClick = double ? undefined : { time: now, x: ev.clientX, y: ev.clientY };
+      const group = node?.classList.contains('group') ? node : undefined;
+      if (double && group && !edge) { this.events.onOpen(group.dataset.id!); return; }
       if (edge) this.events.onSelect({ kind: 'edge', id: edge.dataset.id! });
       else if (node) this.events.onSelect({ kind: 'node', id: node.dataset.id! });
       else this.events.onSelect(undefined);
     };
     svg.addEventListener('pointerup', finish);
     svg.addEventListener('pointercancel', () => { drag = undefined; svg.classList.remove('panning'); });
-    svg.addEventListener('dblclick', ev => {
-      const node = (ev.target as Element).closest<SVGGElement>('g.node.group');
-      if (node) { ev.preventDefault(); this.events.onOpen(node.dataset.id!); }
-    });
   }
 }

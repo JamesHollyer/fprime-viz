@@ -102,6 +102,7 @@ export class App {
   /** A layout is running */
   private pending = false;
   private pendingTimer = 0;
+  private panelTimer = 0;
   /** The settings of the view on screen, to return to when a layout is cancelled */
   private shown?: Shown;
   private selection: Selection;
@@ -119,7 +120,7 @@ export class App {
     for (const name of session.sidecar?.layers?.shown ?? []) hidden.delete(name);
     this.state = { levels: new Map(), hiddenLayers: hidden, side: 'unified', changesOnly: false };
     this.diagram = new Diagram($('diagram') as unknown as SVGSVGElement, {
-      onSelect: sel => this.select(sel),
+      onSelect: sel => this.select(sel, true),
       onOpen: id => this.toggleGroup(id),
       onGesture: (direction, focus) => this.autoDetail(direction, focus),
     });
@@ -233,7 +234,8 @@ export class App {
     const open = levelOf(this.state, g) === 0;
     this.setLevel(g, open ? (this.mode === 'ports' ? 2 : 1) : 0);
     this.pinned.add(id);
-    void this.refresh({ animate: true, then: prev => this.frameAfterChange([g], prev, open) });
+    clearTimeout(this.panelTimer);
+    void this.refresh({ animate: true, then: prev => { this.frameAfterChange([g], prev, open); this.select(this.selection); } });
   }
 
   private setLevel(g: Group, level: Level): void {
@@ -652,10 +654,18 @@ export class App {
   // Selection and details
   // -------------------------------------------------------------------------
 
-  private select(sel: Selection): void {
+  private select(sel: Selection, fromClick = false): void {
     this.selection = sel;
     this.diagram.select(sel);
+    clearTimeout(this.panelTimer);
     const panel = $('right');
+    // The first click of a double-click on a group must not slide the details panel
+    // over that group, or the second click lands on the panel: wait to see if one comes
+    const node = sel?.kind === 'node' ? this.graph?.nodes.get(sel.id) : undefined;
+    if (fromClick && panel.hidden && node?.kind === 'group') {
+      this.panelTimer = window.setTimeout(() => this.select(sel), 420);
+      return;
+    }
     const content = this.details(sel);
     panel.hidden = !content;
     if (content) {
