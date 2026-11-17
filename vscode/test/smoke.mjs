@@ -1,0 +1,116 @@
+// Runs the built extension outside VS Code against a stand-in for the `vscode` module,
+// to check the parts that do not need the editor's interface: running the bundled tool,
+// building the panel's page, answering its messages and finding source files.
+//
+//   node test/smoke.mjs <deployment folder> [<folder in a git repository with a deployment>]
+//
+// Needs the extension built and packaged once (tools/package-vscode.sh), for out/ and tool/.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const [deployment, gitDeployment] = process.argv.slice(2);
+assert.ok(deployment, 'usage: node test/smoke.mjs <deployment folder> [<deployment folder in git>]');
+
+const seen = { errors: [], warnings: [], opened: [], panels: [], picks: [] };
+let nextPick;
+const commands = new Map();
+class Position { constructor(line, character) { this.line = line; this.character = character; } }
+class Range { constructor(start, end) { this.start = start; this.end = end; } }
+const vscode = {
+  Position, Range,
+  ViewColumn: { Active: -1, Beside: -2 },
+  ProgressLocation: { Notification: 15 },
+  QuickPickItemKind: { Separator: -1, Default: 0 },
+  Uri: { file: p => ({ scheme: 'file', fsPath: p }) },
+  commands: { registerCommand: (id, fn) => { commands.set(id, fn); return { dispose() {} }; } },
+  workspace: {
+    workspaceFolders: undefined,
+    getConfiguration: () => ({ get: () => '' }),
+    openTextDocument: async uri => ({ uri }),
+  },
+  window: {
+    activeTextEditor: undefined,
+    createOutputChannel: () => ({ appendLine() {}, show() {}, dispose() {} }),
+    withProgress: (_o, task) => task({}, { onCancellationRequested() {} }),
+    showErrorMessage: async m => { seen.errors.push(m); },
+    showWarningMessage: async m => { seen.warnings.push(m); },
+    showQuickPick: async items => { seen.picks.push(items); return nextPick?.(items); },
+    showInputBox: async () => undefined,
+    showTextDocument: async (doc, options) => { seen.opened.push({ file: doc.uri.fsPath, line: options.selection.start.line + 1 }); },
+    createWebviewPanel: (type, title) => {
+      const panel = {
+        type, title, active: true, posted: [], html: '',
+        webview: {
+          cspSource: 'https://resource.test',
+          asWebviewUri: uri => ({ toString: () => `https://resource.test${uri.fsPath}` }),
+          onDidReceiveMessage: fn => { panel.receive = fn; },
+          postMessage: async m => { panel.posted.push(m); return true; },
+          set html(v) { panel.html = v; }, get html() { return panel.html; },
+        },
+        onDidDispose() {}, dispose() {},
+      };
+      seen.panels.push(panel);
+      return panel;
+    },
+  },
+};
+
+// Hand the stand-in to the extension when it asks for 'vscode'
+const require = createRequire(import.meta.url);
+const Module = require('node:module');
+const load = Module._load;
+Module._load = (request, ...rest) => (request === 'vscode' ? vscode : load(request, ...rest));
+const extension = require(join(here, '../out/extension.js'));
+extension.activate({ extensionPath: join(here, '..'), subscriptions: [] });
+assert.deepEqual([...commands.keys()].sort(), ['fprimeViz.compare', 'fprimeViz.refresh', 'fprimeViz.visualize']);
+
+// Visualize
+await commands.get('fprimeViz.visualize')(vscode.Uri.file(deployment));
+assert.deepEqual(seen.errors, []);
+const panel = seen.panels[0];
+assert.ok(panel, 'a panel opens');
+assert.match(panel.html, /<base href="https:\/\/resource\.test.*\/tool\/lib\/viewer\/">/);
+assert.match(panel.html, /Content-Security-Policy/);
+panel.receive({ type: 'ready' });
+const session = panel.posted[0].session;
+assert.equal(panel.posted[0].type, 'session');
+assert.ok(session.after.instances.length > 0, 'the model reaches the page');
+console.log(`visualize: "${panel.title}", ${session.after.instances.length} instances`);
+
+// Open source for the first instance
+const loc = session.after.instances[0].loc;
+panel.receive({ type: 'open', file: loc.file, line: loc.line, col: loc.col, side: 'after' });
+await new Promise(r => setTimeout(r, 200));
+assert.equal(seen.opened.length, 1, `opens ${loc.file}; warnings: ${seen.warnings}`);
+assert.ok(existsSync(seen.opened[0].file));
+assert.equal(seen.opened[0].line, loc.line);
+console.log(`open source: ${seen.opened[0].file}:${seen.opened[0].line}`);
+
+// Refresh reloads the page
+const before = panel.html;
+await commands.get('fprimeViz.refresh')();
+assert.notEqual(panel.html, before, 'a refresh changes the page so that it reloads');
+console.log('refresh: page reloaded');
+
+// A folder that is not an F Prime project gives a plain explanation
+await commands.get('fprimeViz.visualize')(vscode.Uri.file(here));
+assert.equal(seen.errors.length, 1);
+console.log(`not a project: "${seen.errors[0]}"`);
+
+// Compare against a git revision
+if (gitDeployment) {
+  seen.errors.length = 0;
+  nextPick = items => items.find(i => i.ref === 'HEAD');
+  await commands.get('fprimeViz.compare')(vscode.Uri.file(gitDeployment));
+  assert.deepEqual(seen.errors, []);
+  const cmp = seen.panels.at(-1);
+  cmp.receive({ type: 'ready' });
+  assert.ok(cmp.posted[0].session.before, 'the older model reaches the page');
+  const labels = seen.picks.at(-1).filter(i => i.label).map(i => i.label);
+  console.log(`compare: "${cmp.title}"; offered: ${labels.slice(0, 6).join(' | ')}`);
+}
+console.log('ok');

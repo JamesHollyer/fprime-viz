@@ -20,6 +20,8 @@ export type Selection =
 export interface DiagramEvents {
   onSelect(sel: Selection): void;
   onOpen(nodeId: string): void;
+  /** Ctrl- or Cmd-click: show where the thing is declared */
+  onSource?(sel: Selection): void;
   /** Fired when a zoom or pan gesture settles */
   onGesture(direction: 'in' | 'out' | 'pan', focus: Point): void;
 }
@@ -448,6 +450,10 @@ export class Diagram {
       const target = document.elementFromPoint(ev.clientX, ev.clientY);
       const edge = target?.closest<SVGGElement>('g.edge');
       const node = target?.closest<SVGGElement>('g.node');
+      if ((ev.metaKey || ev.ctrlKey) && this.events.onSource && (edge || node)) {
+        this.events.onSource(edge ? { kind: 'edge', id: edge.dataset.id! } : { kind: 'node', id: node!.dataset.id! });
+        return;
+      }
       // Double-click on a group opens or closes it. The browser's own dblclick event
       // is not used: with pointer capture it does not fire reliably.
       const now = performance.now();

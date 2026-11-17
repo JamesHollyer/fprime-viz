@@ -24,7 +24,7 @@
   font-size: 13px;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #11141a;
     --surface: #1b1f28;
     --surface-2: #252a35;
@@ -47,6 +47,31 @@
     --shadow: none;
   }
 }
+/* The same colours when the host (VS Code) says the theme is dark */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #11141a;
+  --surface: #1b1f28;
+  --surface-2: #252a35;
+  --border: #363d4b;
+  --text: #e7eaf0;
+  --muted: #98a2b5;
+  --accent: #6ea0ff;
+  --group-fill: rgba(150, 165, 195, 0.07);
+  --group-stroke: #4b5567;
+  --edge: #8892a5;
+  --active: #6ea0ff;
+  --queued: #b98af0;
+  --passive: #7f8899;
+  --added: #3fc276;
+  --added-bg: #15301f;
+  --removed: #f0626d;
+  --removed-bg: #3a1a1e;
+  --changed: #e0aa2e;
+  --changed-bg: #37290c;
+  --shadow: none;
+  }
+:root[data-theme="light"] { color-scheme: light; }
 
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
@@ -298,3 +323,17 @@ details.minor summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
 }
 @keyframes busy-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #busy .spin { animation: none; } }
+
+/* Links that open a source file (only when running inside VS Code) */
+a.source { color: var(--accent); cursor: pointer; text-decoration: none; overflow-wrap: anywhere; }
+a.source:hover { text-decoration: underline; }
+a.source.small { font-size: 11px; margin-left: 6px; }
+
+/* Narrow windows (a VS Code panel beside an editor): the header wraps onto more rows
+   instead of squeezing its controls */
+#top { flex-wrap: wrap; row-gap: 6px; }
+#top > * { flex: none; white-space: nowrap; }
+#top > .spacer { flex: 1 1 0; }
+#top > .search { flex: 0 1 250px; min-width: 150px; }
+#top .search input { width: 100%; }
+#title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

@@ -14,6 +14,7 @@ import type { Level, Measure, VGraph, ViewState } from './core/view.ts';
 import { buildView, levelOf, portDetail } from './core/view.ts';
 import type { Selection } from './diagram.ts';
 import { Diagram } from './diagram.ts';
+import { canOpenSource, openSource } from './host.ts';
 
 export interface Session {
   after: Model;
@@ -79,14 +80,26 @@ interface Shown {
   state: ViewState;
   mode: Mode;
   depth: number;
+  fixedPorts: boolean;
   pinned: Set<string>;
 }
 
 // ELK runs in a worker so that a long layout cannot freeze the page, and can be stopped
 let layoutWorker: InstanceType<typeof ELK> | undefined;
+let layoutWorkerScript: string | undefined = elkWorkerUrl;
+let layoutInPage = false;
+
+/** Where to load the layout worker from; undefined runs the layout in the page instead */
+export function useLayoutWorkerScript(url: string | undefined): void {
+  layoutWorkerScript = url;
+  layoutInPage = url === undefined;
+}
+
 function restartLayoutWorker(): void {
+  if (layoutInPage) return;
   layoutWorker?.terminateWorker();
-  layoutWorker = new ELK({ workerFactory: () => new Worker(elkWorkerUrl) });
+  const script = layoutWorkerScript!;
+  layoutWorker = new ELK({ workerFactory: () => new Worker(script) });
   setLayoutEngine(layoutWorker);
 }
 
@@ -97,6 +110,8 @@ export class App {
   private mode: Mode = 'auto';
   /** In Groups mode, how many levels of groups are open */
   private depth = 1;
+  /** Ports keep to the convention: inputs on the left, outputs on the right */
+  private fixedPorts = false;
   private pinned = new Set<string>();
   private diagram: Diagram;
   private graph!: VGraph;
@@ -125,6 +140,7 @@ export class App {
     this.diagram = new Diagram($('diagram') as unknown as SVGSVGElement, {
       onSelect: sel => this.select(sel, true),
       onOpen: id => this.toggleGroup(id),
+      onSource: sel => this.openSourceOf(sel),
       onGesture: (direction, focus) => this.autoDetail(direction, focus),
     });
     this.buildChrome();
@@ -139,13 +155,13 @@ export class App {
   private async refresh(opts: { animate?: boolean; fit?: boolean; then?: (prev: Layout | undefined) => void } = {}): Promise<void> {
     const token = ++this.token;
     // A layout still running is for a view nobody will see: stop it
-    if (this.pending || !layoutWorker) restartLayoutWorker();
+    if (this.pending || (!layoutWorker && !layoutInPage)) restartLayoutWorker();
     const prev = this.layout;
     const graph = buildView(this.u, this.tree, this.state, measure);
     this.setPending(graph);
     let layout: Layout;
     try {
-      ({ layout } = await layoutWithPortSides(graph, measure));
+      ({ layout } = await layoutWithPortSides(graph, measure, this.fixedPorts));
     } catch (e) {
       if (token !== this.token) return;
       this.setPending(undefined);
@@ -166,7 +182,7 @@ export class App {
 
   private snapshot(): Shown {
     const { levels, hiddenLayers, side, changesOnly, bundled } = this.state;
-    return { state: { levels: new Map(levels), hiddenLayers: new Set(hiddenLayers), side, changesOnly, bundled: new Set(bundled) }, mode: this.mode, depth: this.depth, pinned: new Set(this.pinned) };
+    return { state: { levels: new Map(levels), hiddenLayers: new Set(hiddenLayers), side, changesOnly, bundled: new Set(bundled) }, mode: this.mode, depth: this.depth, pinned: new Set(this.pinned), fixedPorts: this.fixedPorts };
   }
 
   /** Shows a notice while a layout runs for longer than a moment */
@@ -196,7 +212,9 @@ export class App {
     this.token++;
     restartLayoutWorker();
     this.setPending(undefined);
-    const { state, mode, depth, pinned } = this.shown;
+    const { state, mode, depth, pinned, fixedPorts } = this.shown;
+    this.fixedPorts = fixedPorts;
+    $<HTMLInputElement>('fixed-ports').checked = fixedPorts;
     this.state = { ...state, levels: new Map(state.levels), hiddenLayers: new Set(state.hiddenLayers), bundled: new Set(state.bundled) };
     this.mode = mode;
     this.depth = depth;
@@ -459,6 +477,17 @@ export class App {
       this.state.changesOnly = (ev.target as HTMLInputElement).checked;
       void this.refresh({ animate: true, fit: true });
     };
+    // Port sides: remembered between visits, since it is a matter of taste
+    const fixed = $<HTMLInputElement>('fixed-ports');
+    try { this.fixedPorts = localStorage.getItem('fprime-viz.fixedPorts') === '1'; } catch { /* storage unavailable */ }
+    if (new URLSearchParams(location.search).get('ports') === 'fixed') this.fixedPorts = true;
+    fixed.checked = this.fixedPorts;
+    fixed.onchange = () => {
+      this.fixedPorts = fixed.checked;
+      try { localStorage.setItem('fprime-viz.fixedPorts', this.fixedPorts ? '1' : '0'); } catch { /* storage unavailable */ }
+      void this.refresh({ animate: true });
+    };
+
     // One Groups button per level of nested groups
     const deepest = maxGroupDepth(this.tree);
     const groupsButton = $('detail').querySelector<HTMLButtonElement>('button[data-mode="groups"]')!;
@@ -740,6 +769,41 @@ export class App {
     return node.kind === 'group' ? this.groupDetails(node.group!) : this.instanceDetails(node.instance!);
   }
 
+  /** A source location: a link that opens the file when running inside VS Code */
+  private source(loc: Loc | undefined, side: 'before' | 'after', label = locText(loc), small = false): Node | string {
+    if (!loc?.file) return '';
+    if (!canOpenSource) return small ? '' : label;
+    const a = h('a', { class: small ? 'source small' : 'source', title: `Open ${locText(loc)}` }, label);
+    a.onclick = () => openSource(loc, side);
+    return a;
+  }
+
+  /** The model a thing is read from: the newer one unless it only exists in the older */
+  private sideOf(status: Status): 'before' | 'after' {
+    return status === 'removed' ? 'before' : 'after';
+  }
+
+  /** Ctrl- or Cmd-click in the diagram: open where the thing is declared */
+  private openSourceOf(sel: Selection): void {
+    if (!sel || !this.graph) return;
+    if (sel.kind === 'edge') {
+      const c = this.graph.edges.find(e => e.id === sel.id)?.connections[0];
+      if (c) openSource(c.loc, this.sideOf(c.status));
+      return;
+    }
+    const node = this.graph.nodes.get(sel.id);
+    if (node?.instance) {
+      openSource((node.instance.after ?? node.instance.before)?.loc, this.sideOf(node.instance.status));
+    } else if (node?.group?.topology) {
+      const side = this.sideOf(node.group.status);
+      openSource(this.modelOn(side)?.topologies.find(t => t.name === node.group!.topology)?.loc, side);
+    }
+  }
+
+  private modelOn(side: 'before' | 'after'): Model | undefined {
+    return side === 'before' ? this.session.before : this.session.after;
+  }
+
   private jump(name: string, label = name): HTMLAnchorElement {
     const a = h('a', { class: 'jump' }, label);
     a.onclick = () => this.reveal([name], { select: true });
@@ -752,13 +816,16 @@ export class App {
       const via = [...(c.from.via ?? []), ...(c.to.via ?? [])].map(v => `${v.topology}.${v.port}`);
       return h('div', { class: `conn st-${c.status}` },
         this.jump(c.from.instance, endpoint(c.from)), ' → ', this.jump(c.to.instance, endpoint(c.to)),
+        this.source(c.loc, this.sideOf(c.status), 'source', true),
         h('div', { class: 'g' }, [c.graph, c.portType, via.length ? `via ${via.join(', ')}` : '', c.note ?? '', c.status !== 'same' && !c.note ? c.status : ''].filter(Boolean).join(' · ')));
     });
   }
 
   private instanceDetails(i: UInstance): (Node | string)[] {
     const cur = (i.after ?? i.before)!;
-    const row = (k: string, v?: string | number) => v === undefined ? '' : h('tr', {}, h('td', {}, k), h('td', {}, String(v)));
+    const row = (k: string, v?: string | number | Node) => v === undefined || v === '' ? '' : h('tr', {}, h('td', {}, k), h('td', {}, typeof v === 'object' ? v : String(v)));
+    const side = this.sideOf(i.status);
+    const component = this.modelOn(side)?.components.find(c => c.name === i.component);
     const group = this.tree.groupOf.get(i.name);
     const conns = this.u.connections.filter(c => c.from.instance === i.name || c.to.instance === i.name);
     const visible = conns.filter(c => !this.state.hiddenLayers.has(c.layer));
@@ -786,11 +853,13 @@ export class App {
         row('Name', i.name), row('Group', group ? [...ancestors(group).slice(1), group].map(g => g.label).join(' › ') : undefined),
         row('Base ID', '0x' + cur.baseId.toString(16).toUpperCase()),
         row('Priority', cur.priority), row('Queue size', cur.queueSize), row('Stack size', cur.stackSize),
-        row('Defined at', locText(cur.loc)), row('Dictionary', dict || undefined)),
+        row('Defined at', this.source(cur.loc, side)), row('Component', this.source(component?.loc, side)),
+        row('Dictionary', dict || undefined)),
       h('h3', {}, `Ports with visible connections (${ports.length})`),
       ...ports.flatMap(p => [
         h('div', { class: `conn st-${p.status}` },
           h('span', { class: 'port-name' }, p.size > 1 ? `${p.name}[${p.size}]` : p.name), ' ',
+          this.source(p.loc, this.sideOf(p.status), 'source', true), ' ',
           h('span', { class: 'g' }, [portDetail(p), ...p.changes, p.status !== 'same' && !p.changes.length ? p.status : ''].filter(Boolean).join(' · ')),
           ...(byPort.get(p.name) ?? []).map(c => {
             const out = c.from.instance === i.name;
@@ -823,6 +892,9 @@ export class App {
     return [
       h('h2', {}, g.label),
       h('div', { class: 'type' }, `${g.origin} · ${members.length} components`),
+      g.topology && canOpenSource
+        ? h('p', {}, this.source(this.modelOn(this.sideOf(g.status))?.topologies.find(t => t.name === g.topology)?.loc, this.sideOf(g.status)))
+        : '',
       g.description ? h('p', { class: 'annotation' }, g.description) : '',
       g.kind !== 'root' ? h('p', {}, open) : '',
       peers.size ? h('h3', {}, 'Connected to') : '',

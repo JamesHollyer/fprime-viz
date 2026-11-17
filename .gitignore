@@ -24,3 +24,9 @@ DpCat/
 # Packaged releases (tools/package.sh)
 release/
 tools/bin/fpp.version
+# VS Code extension build outputs (tools/package-vscode.sh)
+vscode/out/
+vscode/tool/
+vscode/LICENSE
+vscode/NOTICE
+*.vsix

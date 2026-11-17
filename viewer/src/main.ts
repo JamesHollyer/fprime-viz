@@ -1,7 +1,9 @@
+import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { parse } from 'yaml';
-import { App, type Session } from './app.ts';
+import { App, type Session, useLayoutWorkerScript } from './app.ts';
 import type { Sidecar } from './core/groups.ts';
 import type { Model } from './core/model.ts';
+import { followEditorTheme, vscode } from './host.ts';
 
 const drop = document.getElementById('drop')!;
 
@@ -56,7 +58,26 @@ function bindDropZone(): void {
   });
 }
 
+/** Inside VS Code: the extension sends the models once the page says it is ready */
+async function bootInEditor(): Promise<void> {
+  followEditorTheme();
+  // A panel may not start a worker from a file address, only from a copy held in memory
+  try {
+    const script = await (await fetch(elkWorkerUrl)).text();
+    useLayoutWorkerScript(URL.createObjectURL(new Blob([script], { type: 'text/javascript' })));
+  } catch {
+    useLayoutWorkerScript(undefined);
+  }
+  window.addEventListener('message', ev => {
+    const message = ev.data as { type?: string; session?: Session; error?: string };
+    if (message.type === 'session' && message.session) start(message.session);
+    else if (message.type === 'error') fail(message.error ?? 'Could not load the topology.');
+  });
+  vscode!.postMessage({ type: 'ready' });
+}
+
 async function boot(): Promise<void> {
+  if (vscode) { await bootInEditor(); return; }
   bindDropZone();
   try {
     // The fprime-viz command serves the models it was given as session.json

@@ -323,3 +323,21 @@ describe('group depth', () => {
     expect(plain.nodes.has(comCcsds.instances[0])).toBe(true);
   });
 });
+
+describe('fixed port sides', () => {
+  it('keeps inputs on the left and outputs on the right when asked', async () => {
+    const u = unify(base);
+    const tree = buildGroups(u);
+    const levels = [...tree.byId.values()].map(g => [g.id, 2] as [string, Level]);
+    const hidden = u.layers.filter(l => l.kind !== 'graph').map(l => l.name);
+    const free = buildView(u, tree, state(levels, hidden));
+    expect((await layoutWithPortSides(free)).moved).toBeGreaterThan(0);
+    const fixed = buildView(u, tree, state(levels, hidden));
+    const { layout, moved } = await layoutWithPortSides(fixed, undefined, true);
+    expect(moved).toBe(0);
+    for (const n of fixed.nodes.values()) {
+      for (const p of n.ports) expect(p.edge, p.id).toBe(p.side === 'in' ? 'left' : 'right');
+    }
+    for (const e of fixed.edges) expect(layout.routes.get(e.id)?.length ?? 0, e.id).toBeGreaterThanOrEqual(2);
+  });
+});

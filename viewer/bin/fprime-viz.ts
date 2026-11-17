@@ -31,8 +31,11 @@ Usage:
       <before> and <after> are deployment directories or model files
   fprime-viz diff --base <git-ref> [deployment-dir] [--groups file]
       compare the deployment as it is now against a git revision
+  fprime-viz diff --since <branch> [deployment-dir] [--groups file]
+      compare against the point where the current branch left <branch>: what this
+      branch changes, whatever has happened on <branch> since
   fprime-viz summary <before> <after>             Markdown summary of the changes
-  fprime-viz summary --base <git-ref> [deployment-dir]
+  fprime-viz summary --base <git-ref> | --since <branch> [deployment-dir]
   fprime-viz export <deployment-dir> [-o out-dir] write the model JSON
 
 A deployment directory is any directory inside an F Prime project that has been
@@ -57,7 +60,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const positional: string[] = [], flags = new Map<string, string | true>();
-  const valued = new Set(['--groups', '--port', '--fprime', '--base', '--build', '--deployment', '-o']);
+  const valued = new Set(['--groups', '--port', '--fprime', '--base', '--since', '--build', '--deployment', '-o']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (valued.has(a)) flags.set(a, argv[++i] ?? '');
@@ -271,6 +274,13 @@ function inputsAtRevision(project: string, ref: string, current: Inputs): { inpu
   const used = new Set<string>();
 
   const within = (f: string) => !relative(top, f).startsWith('..');
+  // Files git knows in the working tree: tracked, or new and not ignored. An FPP file
+  // inside the repository directory that is neither (an ignored or separately cloned
+  // framework or library checkout) is outside this repository's history: read it as it is.
+  const known = new Set([
+    ...git(top, 'ls-files', '--', '*.fpp', '*.fppi').split('\n'),
+    ...git(top, 'ls-files', '--others', '--exclude-standard', '--', '*.fpp', '*.fppi').split('\n'),
+  ].filter(Boolean));
   const files: string[] = [];
   for (const listed of current.files) {
     // A build cache copy stands for a source file; the revision has its own version of that
@@ -280,6 +290,7 @@ function inputsAtRevision(project: string, ref: string, current: Inputs): { inpu
     else if (inSubmodule(rel)) { used.add(inSubmodule(rel)!); files.push(f); }
     else if (existsSync(join(old, rel))) files.push(join(old, rel));
     else if (current.buildDir && !relative(current.buildDir, f).startsWith('..')) files.push(f);
+    else if (!known.has(rel)) files.push(f);
     // otherwise the file was added after the revision
   }
   for (const s of used) {
@@ -307,9 +318,10 @@ function inputsAtRevision(project: string, ref: string, current: Inputs): { inpu
   return { inputs: { ...current, files: [...files, ...restored], roots }, restored };
 }
 
-function loadModelAtRevision(project: string, ref: string, current: Inputs, args: Args): Model {
+function loadModelAtRevision(project: string, ref: string, current: Inputs, args: Args, rootsOut?: string[]): Model {
   const what = `${project} at ${ref}`;
   const { inputs, restored } = inputsAtRevision(project, ref, current);
+  rootsOut?.push(...inputs.roots);
   const out = () => mkdtempSync(join(tmpdir(), 'fprime-viz-'));
   let result = runExporter(inputs, out());
   if ('error' in result && restored.length) {
@@ -338,6 +350,23 @@ function atRevision(project: string, ref: string): string {
   const archive = execFileSync('git', ['-C', top, 'archive', ref, '--', rel], { maxBuffer: 1 << 28 });
   execFileSync('tar', ['-x', '-C', out], { input: archive });
   return join(out, rel);
+}
+
+/** The revision to compare against: --base <ref>, or --since <branch> for the commit
+ *  where the current branch left that branch */
+function baseRevision(args: Args, project: string): { ref: string; label: string } | undefined {
+  const since = args.flags.get('--since') as string | undefined;
+  if (since) {
+    let point: string;
+    try {
+      point = git(resolve(project), 'merge-base', 'HEAD', since).trim();
+    } catch {
+      die(`could not find where the current branch left "${since}" (is ${project} in a git repository that has that branch?)`);
+    }
+    return { ref: point, label: `branch point with ${since} (${point.slice(0, 9)})` };
+  }
+  const base = args.flags.get('--base') as string | undefined;
+  return base ? { ref: base, label: base } : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -417,14 +446,14 @@ function main(): void {
     case 'summary': {
       let before: Model, after: Model, labels: { before: string; after: string }, project: string | undefined;
       let inputs: Inputs | undefined;
-      const base = args.flags.get('--base') as string | undefined;
+      const base = baseRevision(args, a ?? '.');
       if (base) {
         project = a ?? '.';
         ({ model: after, inputs } = loadModel(project, args));
         before = inputs?.buildDir
-          ? loadModelAtRevision(project, base, inputs, args)
-          : loadModel(atRevision(project, base), args).model;
-        labels = { before: base, after: 'working tree' };
+          ? loadModelAtRevision(project, base.ref, inputs, args)
+          : loadModel(atRevision(project, base.ref), args).model;
+        labels = { before: base.label, after: 'working tree' };
       } else {
         if (!a || !b) die(`usage: fprime-viz ${command} <before> <after>`);
         before = loadModel(a, args).model;
@@ -440,6 +469,38 @@ function main(): void {
         break;
       }
       serve({ before, after, labels, sidecar: loadSidecar(args, after, project, inputs) }, args);
+      break;
+    }
+    case 'session': {
+      // For tools that show the viewer themselves (the VS Code extension): everything the
+      // viewer needs, as one JSON document. With several deployments and none chosen,
+      // the document lists them instead.
+      const project = a ?? '.';
+      if (!existsSync(project) || !statSync(project).isDirectory()) die(`${project} is not a directory`);
+      const emit = (doc: object) => {
+        const out = args.flags.get('-o') as string | undefined;
+        if (out) writeFileSync(out, JSON.stringify(doc)); else process.stdout.write(JSON.stringify(doc));
+      };
+      const inputs = inputsFor(project, args);
+      const models = exportInputs(inputs, project, mkdtempSync(join(tmpdir(), 'fprime-viz-')));
+      if (models.length > 1 && !args.flags.has('--deployment')) {
+        emit({ choose: models.map(f => (JSON.parse(readFileSync(f, 'utf8')) as Model).topology) });
+        break;
+      }
+      const after = chooseModel(models, project, args);
+      const base = baseRevision(args, project);
+      const baseRoots: string[] = [];
+      let before: Model | undefined;
+      if (base) {
+        before = inputs.buildDir
+          ? loadModelAtRevision(project, base.ref, inputs, args, baseRoots)
+          : loadModel(atRevision(project, base.ref), args).model;
+      }
+      emit({
+        after, before, labels: base ? { before: base.label, after: 'working tree' } : undefined,
+        sidecar: loadSidecar(args, after, project, inputs),
+        roots: inputs.roots, baseRoots: baseRoots.length ? baseRoots : undefined, projectRoot: inputs.projectRoot,
+      });
       break;
     }
     case 'export': {

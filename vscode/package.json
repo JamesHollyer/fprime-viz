@@ -1,0 +1,101 @@
+{
+  "name": "fprime-viz",
+  "displayName": "F Prime Topology Viewer",
+  "description": "Visualize and compare F Prime topologies: logical zoom from groups to ports, and a comparison view against any git revision.",
+  "version": "0.2.0",
+  "publisher": "fprime-viz",
+  "license": "Apache-2.0",
+  "private": true,
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization"
+  ],
+  "keywords": [
+    "fprime",
+    "F Prime",
+    "fpp",
+    "topology"
+  ],
+  "main": "./out/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "fprimeViz.visualize",
+        "title": "Visualize Topology",
+        "category": "F Prime"
+      },
+      {
+        "command": "fprimeViz.compare",
+        "title": "Compare Topology with Git Revision…",
+        "category": "F Prime"
+      },
+      {
+        "command": "fprimeViz.refresh",
+        "title": "Refresh Topology",
+        "category": "F Prime",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "fprimeViz.visualize",
+          "when": "explorerResourceIsFolder || resourceExtname == .fpp",
+          "group": "fprime@1"
+        },
+        {
+          "command": "fprimeViz.compare",
+          "when": "explorerResourceIsFolder || resourceExtname == .fpp",
+          "group": "fprime@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "fprimeViz.refresh",
+          "when": "activeWebviewPanelId == 'fprimeViz.topology'",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "fprimeViz.refresh",
+          "when": "activeWebviewPanelId == 'fprimeViz.topology'"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "F Prime Topology Viewer",
+      "properties": {
+        "fprimeViz.javaHome": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Folder of a Java installation, version 23 or newer, used to run the FPP compiler. Leave empty to use FPP_JAVA_HOME, JAVA_HOME or the java on the PATH."
+        },
+        "fprimeViz.buildPlatform": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Which F Prime build cache to read when a project has several (the name after build-fprime-automatic-). Leave empty to prefer native."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node18 --external:vscode --outfile=out/extension.js --log-level=warning",
+    "typecheck": "tsc --noEmit",
+    "test": "node test/smoke.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.85.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.3"
+  }
+}

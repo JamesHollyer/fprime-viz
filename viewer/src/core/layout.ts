@@ -153,9 +153,12 @@ export async function layoutGraph(g: VGraph, overrides: Record<string, string> =
 /** Lays out the graph, then moves ports whose peers are all on the far side of
  *  their component to that side and lays out again. Without this, a reply that
  *  runs right-to-left has to loop around both components.
+ *  With `fixedSides`, ports stay where the convention puts them: inputs on the left,
+ *  outputs on the right.
  *  Returns the layout and how many ports were moved. */
-export async function layoutWithPortSides(g: VGraph, measure: Measure = approxMeasure): Promise<{ layout: Layout; moved: number }> {
+export async function layoutWithPortSides(g: VGraph, measure: Measure = approxMeasure, fixedSides = false): Promise<{ layout: Layout; moved: number }> {
   const first = await layoutGraph(g);
+  if (fixedSides) return { layout: first, moved: 0 };
   const centre = (id: string) => { const b = first.boxes.get(id)!; return b.x + b.w / 2; };
 
   // Which way each port's peers lie

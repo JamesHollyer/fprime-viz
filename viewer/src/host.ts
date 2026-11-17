@@ -1,0 +1,30 @@
+// Where the viewer is running: a browser tab served by the fprime-viz command, or a
+// panel inside VS Code. In VS Code the page can ask the editor to open source files.
+
+import type { Loc } from './core/model.ts';
+
+interface VsCodeApi {
+  postMessage(message: unknown): void;
+}
+declare function acquireVsCodeApi(): VsCodeApi;
+
+/** Set when the page is a VS Code panel */
+export const vscode: VsCodeApi | undefined = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : undefined;
+
+export const canOpenSource = vscode !== undefined;
+
+/** Asks the editor to open a source location. `side` says which model it came from. */
+export function openSource(loc: Loc | undefined, side: 'before' | 'after' = 'after'): void {
+  if (loc?.file) vscode?.postMessage({ type: 'open', file: loc.file, line: loc.line, col: loc.col, side });
+}
+
+/** Keeps the page's light or dark colours in step with the VS Code colour theme */
+export function followEditorTheme(): void {
+  if (!vscode) return;
+  const apply = () => {
+    const dark = document.body.classList.contains('vscode-dark') || document.body.classList.contains('vscode-high-contrast');
+    document.documentElement.dataset.theme = dark && !document.body.classList.contains('vscode-high-contrast-light') ? 'dark' : 'light';
+  };
+  apply();
+  new MutationObserver(apply).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+}

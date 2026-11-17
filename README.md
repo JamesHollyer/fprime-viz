@@ -65,6 +65,13 @@ Use the `release` branch for this, not `main`: `main` is the source and does not
 until it is built. The tool is not part of the F Prime build; it only has to be checked
 out.
 
+**As a VS Code extension.** `tools/package-vscode.sh` writes a `.vsix` file that carries
+the whole tool; install it with *Extensions › … › Install from VSIX…*. It adds *Visualize
+Topology* and *Compare Topology with Git Revision…* to the Explorer's right-click menu
+and the Command Palette, shows the diagram in an editor panel, and opens the `.fpp`
+source of whatever you click (see [vscode/README.md](vscode/README.md)). It needs only
+Java 23 or newer. On Windows, install it in a WSL window.
+
 **From this repository**, to build a release for another FPP version or to work on the
 tool, see [Building](#building).
 A release is published to the `release` branch with `tools/publish-release.sh`.
@@ -77,6 +84,9 @@ tools/bin/fprime-viz view path/to/MyProject/MyDeployment
 
 # Compare the deployment as it is now against a git revision
 tools/bin/fprime-viz diff --base main path/to/MyProject/MyDeployment
+
+# Only what the current branch changes, even if main has moved on since it branched
+tools/bin/fprime-viz diff --since main path/to/MyProject/MyDeployment
 
 # The same comparison as Markdown, for a pull request
 tools/bin/fprime-viz summary --base main path/to/MyProject/MyDeployment
@@ -145,6 +155,10 @@ When groups are nested (a subtopology that contains other subtopologies), **Grou
 becomes **Groups 1 · 2 · 3**: each step opens one more level of nested groups without
 showing any components. Components that an open group holds directly are drawn as one
 **Other components** box; double-click it to see them.
+
+**Inputs left, outputs right** fixes every port to the conventional side. With it off
+(the default), a port sits on the side its connections come from, which keeps lines
+short and stops them looping around components. The choice is remembered.
 
 The **Layers** tab shows or hides connections. Scheduling and the pattern connections
 (commands, events, telemetry, time, health, parameters) are hidden at first because
