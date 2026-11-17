@@ -1,0 +1,11 @@
+#!/bin/sh
+# Installs (or updates) the fprime-viz extension in VS Code. Under WSL, run it in a WSL
+# terminal so that the extension lands on the WSL side, where the project is.
+here="$(cd "$(dirname "$0")" && pwd)"
+command -v code >/dev/null 2>&1 || {
+  echo "the 'code' command was not found; in VS Code use Extensions > ... > Install from VSIX" >&2
+  echo "and choose $here/../fprime-viz.vsix" >&2
+  exit 1
+}
+code --install-extension "$here/../fprime-viz.vsix" --force \
+  && echo "Installed. Reload the VS Code window, then right-click a deployment folder > Visualize Topology."

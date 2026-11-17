@@ -1,3 +1,4 @@
 # The launchers are shell scripts: keep Unix line endings, also when cloned on Windows
 * text=auto eol=lf
 *.jar binary
+*.vsix binary
