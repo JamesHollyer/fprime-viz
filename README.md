@@ -1,0 +1,304 @@
+# fprime-viz
+
+A topology viewer for [F Prime](https://github.com/nasa/fprime) with two things the
+stock visualizer lacks:
+
+- **Logical zoom.** Zoomed out, the system is a handful of logical groups with bundled
+  connections. Zooming in on a group opens it into its components, then into ports and
+  individual connections, then into port types.
+- **Comparison view.** Two versions of a system are drawn as one picture with added,
+  removed and changed elements marked, a change list that jumps to each change, and a
+  Markdown summary for pull requests.
+
+## Installing
+
+Two ways. Either way the project you view needs nothing new: only its usual
+`fprime-util generate`.
+
+**A packaged release** needs nothing compiled or downloaded on the machine that uses it.
+It comes as a tarball, or straight from git (below):
+
+| Needs | Version | Why |
+|---|---|---|
+| Java | 23 or newer | Runs JPL's FPP compiler, which reads the FPP files |
+| Node.js | 18 or newer | Runs the command-line tool and serves the viewer |
+| A browser | any current one | Shows the viewer; it is served from your own machine only |
+
+```sh
+tar -xzf fprime-viz-<version>-fpp<fpp version>.tar.gz
+fprime-viz-<version>-fpp<fpp version>/bin/fprime-viz view path/to/MyProject/MyDeployment
+```
+
+The release name carries the FPP version it was built for (`fpp4.0.0a2`). It should match
+the `fprime-fpp` line in the `requirements.txt` of the F Prime version your project
+uses; the tool warns if it does not. On Ubuntu and WSL the packaged Java and Node are
+often too old: a JDK from [Adoptium](https://adoptium.net) unpacked anywhere, with
+`FPP_JAVA_HOME` pointing at it, and Node from [nodejs.org](https://nodejs.org) or `nvm`
+both work without administrator rights.
+
+**Straight from git.** The `release` branch of this repository holds the same package,
+so a clone of that branch runs as it is, and `git pull` updates it:
+
+```sh
+git clone -b release <repository url> fprime-viz
+fprime-viz/bin/fprime-viz view path/to/MyProject/MyDeployment
+```
+
+**As a git submodule of an F Prime project**, so that everyone on the project uses the
+same version of the tool:
+
+```sh
+# Once, in the project
+git submodule add -b release <repository url> tools/fprime-viz
+git commit -m "Add the fprime-viz topology viewer"
+
+# Everyone else, after pulling that commit
+git submodule update --init tools/fprime-viz
+tools/fprime-viz/bin/fprime-viz view MyDeployment
+
+# To move the project to a newer version of the tool
+git submodule update --remote tools/fprime-viz
+git commit -am "Update fprime-viz"
+```
+
+Use the `release` branch for this, not `main`: `main` is the source and does not run
+until it is built. The tool is not part of the F Prime build; it only has to be checked
+out.
+
+**From this repository**, to build a release for another FPP version or to work on the
+tool, see [Building](#building).
+A release is published to the `release` branch with `tools/publish-release.sh`.
+
+## Quick start
+
+```sh
+# View a deployment of an F Prime project
+tools/bin/fprime-viz view path/to/MyProject/MyDeployment
+
+# Compare the deployment as it is now against a git revision
+tools/bin/fprime-viz diff --base main path/to/MyProject/MyDeployment
+
+# The same comparison as Markdown, for a pull request
+tools/bin/fprime-viz summary --base main path/to/MyProject/MyDeployment
+
+# Compare two checkouts, two projects, or two exported models
+tools/bin/fprime-viz diff testbed/kestrel/Kestrel testbed/kestrel-next
+```
+
+`view` and `diff` also accept model files written by `fprime-viz export`.
+
+## Pointing it at a project
+
+Give it a directory inside an F Prime project that has been generated
+(`fprime-util generate`): the deployment's directory, or the project root. The project
+does not need to be built.
+
+The FPP files are found the way `fprime-util visualize` finds them, through the
+project's build cache (`build-fprime-automatic-<platform>`). When it generates a
+project, the F Prime build writes down, for every module, the FPP files the module owns
+and every FPP file those depend on. The viewer reads those lists for the modules under
+the directory you gave and hands exactly those files to the FPP compiler. So it sees what
+the build sees:
+
+- components from anywhere the build takes them: the project, shared component folders,
+  libraries, the framework;
+- the project's configuration overrides in place of the defaults;
+- nothing from other projects in the same repository.
+
+Things to know:
+
+- **After adding or removing FPP files, run `fprime-util generate` again**, as for a
+  build. The viewer says so when it sees FPP files beside the deployment's files that the
+  build does not know, or a configuration override edited since the last generate.
+- **Several deployments** under one directory: pass `--deployment <name>`.
+- **Several build caches** (one per platform): `native` is used unless you pass
+  `--build <platform>`.
+- **`--base <git-ref>`** has no build cache for the old revision, so its file list is
+  derived from the current one: each file as it was at that revision, minus files that
+  did not exist yet, plus FPP files deleted since that sat beside the build's files. If
+  whole modules were added, removed or moved between the two, compare two working trees
+  instead (`git worktree add ../base <ref>`, generate there, then `diff ../base/... .`).
+  Files in git submodules (usually the framework) are read as they are now; the viewer
+  warns if the revision pins a different submodule commit.
+- **A directory with no build cache** (plain `.fpp` files, like `testbed/heron`) is
+  scanned for `.fpp` files, with the framework added from `--fprime`, `$FPRIME_ROOT` or
+  `upstream/fprime`.
+
+The exporter is built on JPL's FPP compiler and must match the FPP version the project
+uses. It warns on a mismatch and prints the command to rebuild it:
+`tools/build-exporter.sh --project path/to/MyProject`.
+
+## Using the viewer
+
+| Action | Effect |
+|---|---|
+| Scroll or pinch | Zoom. In **Auto** mode, detail follows the zoom level |
+| Drag | Pan |
+| Click | Select a component, group or connection and show its details |
+| Double-click a group | Open or close it, and keep it that way |
+| `/` | Search for a component or group |
+| `F` | Fit everything in view |
+| `Esc` | Clear the selection |
+
+The **Groups / Components / Ports** buttons fix the detail level for the whole system.
+When groups are nested (a subtopology that contains other subtopologies), **Groups**
+becomes **Groups 1 · 2 · 3**: each step opens one more level of nested groups without
+showing any components. Components that an open group holds directly are drawn as one
+**Other components** box; double-click it to see them.
+
+The **Layers** tab shows or hides connections. Scheduling and the pattern connections
+(commands, events, telemetry, time, health, parameters) are hidden at first because
+they touch almost every component.
+
+### Detail levels
+
+| Level | Boxes | Lines |
+|---|---|---|
+| Groups | Logical groups | One per pair of groups, with a count |
+| Components | Components, no ports | One per pair of components, with a count |
+| Ports | Components with ports | One per connection |
+| Port detail | Ports with kind and type | One per connection |
+
+## Groups
+
+Groups come from three sources, in priority order:
+
+1. **Subtopologies** in the FPP model.
+2. **Rules** in a groups file, for components declared directly in the deployment.
+3. **Heuristics** for the rest: project components are grouped by module, then drivers
+   and services join the group they mostly connect to.
+
+A groups file is YAML. `fprime-viz` picks up `<Deployment>.viz.yaml` from the project
+directory, or takes one with `--groups`. See `testbed/kestrel/Kestrel.viz.yaml`. The
+**Groups** tab downloads the current grouping as a starting point.
+
+```yaml
+version: 1
+groups:
+  - name: Thermal
+    match:
+      - component: "Thermal.*"   # component type
+      - "heater*Gpio"            # instance name
+      - connectedTo: thermistorBank
+    groups:
+      - name: Heaters
+        match: ["heater*"]
+auto: true                       # group leftovers automatically
+```
+
+## Building and running the Kestrel test system
+
+`testbed/kestrel` is a complete F Prime project, not only a model: every component has a
+C++ implementation with simulated hardware, so it builds, runs on a laptop and talks to
+the F Prime ground data system (GDS). The S-band radio component carries the GDS link
+over TCP.
+
+One-time setup (Python 3.10 or newer):
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r upstream/fprime/requirements.txt
+```
+
+Build and run:
+
+```sh
+source .venv/bin/activate
+cd testbed/kestrel
+fprime-util generate          # once, and again after adding or removing files
+cd Kestrel
+fprime-util build -j 8
+fprime-gds --gui-port 5050    # macOS uses port 5000 for AirPlay; on Linux the default is fine
+```
+
+GDS opens in the browser. Things to try from its Commanding tab:
+
+| Command | What happens |
+|---|---|
+| `Kestrel.modeManager.SET_MODE IMAGING` | Payload powers on, an image is taken every 5 s, compressed and stored as a data product |
+| `Kestrel.modeManager.SET_MODE DOWNLINK` | X-band transmitter is powered and its amplifier warms up |
+| `Kestrel.thermalController.SET_HEATER BATTERY, true` | Battery heater duty cycle climbs |
+| `Kestrel.payloadManager.CAPTURE_NOW 10` | One image in any mode |
+
+The spacecraft boots in SAFE, moves to DETUMBLE after 5 s and NOMINAL after 20 s.
+
+## Layout of this repository
+
+| Path | Contents |
+|---|---|
+| `exporter/` | `fpp-to-model`, a Scala tool on the FPP compiler library that writes the JSON model |
+| `viewer/src/core/` | Comparison, grouping, visible-graph and layout logic (no browser needed) |
+| `viewer/src/` | The browser app |
+| `viewer/bin/fprime-viz.ts` | The command-line tool |
+| `testbed/kestrel/` | A test system: an Earth-observation smallsat, 86 component instances |
+| `testbed/heron/` | A larger test system: a fictional lunar lander, 120 instances, with a subtopology nested in another. Model only (FPP files, no C++) |
+| `testbed/make-next.py`, `testbed/make-heron-next.py` | Build `kestrel-next` and `heron-next`, modified copies for exercising the comparison view |
+| `tools/bin/` | Wrapper scripts |
+| `tools/build-exporter.sh`, `tools/package.sh` | Build the exporter for an FPP version; package a release |
+| `viewer/bin/discover.ts` | Finds a deployment's FPP files through the F Prime build cache |
+| `upstream/` | Clones of the F Prime repositories (not committed) |
+
+## Building
+
+Requirements: git, JDK 23 or newer, sbt, Node 22.18 or newer.
+
+```sh
+# The F Prime framework, for the test systems (the FPP compiler source is fetched by the next step)
+mkdir -p upstream && git clone --recurse-submodules https://github.com/nasa/fprime.git upstream/fprime
+
+# The exporter, built on the FPP compiler version that F Prime checkout uses.
+# For a project on another version: tools/build-exporter.sh --project path/to/MyProject
+tools/build-exporter.sh
+
+# The viewer
+(cd viewer && npm ci && npm run build)
+
+# Run from the source tree...
+tools/bin/fprime-viz view testbed/kestrel
+
+# ...or package a release that runs with only Java and Node
+tools/package.sh
+```
+
+Tests and their data:
+
+```sh
+python3 testbed/make-next.py
+python3 testbed/make-heron-next.py
+tools/bin/fprime-viz export testbed/kestrel -o models/base
+tools/bin/fprime-viz export testbed/kestrel-next -o models/next
+tools/bin/fprime-viz export testbed/heron -o models/heron
+tools/bin/fprime-viz export testbed/heron-next -o models/heron-next
+(cd viewer && npm test)
+```
+
+Java is found through `FPP_JAVA_HOME`, then `JAVA_HOME`, then a JDK under `~/.local/jdk`,
+then the `PATH`; the first that is version 23 or newer is used.
+
+### Keeping up with FPP
+
+The exporter (`exporter/`, one Scala file) uses JPL's FPP compiler as a library, the same
+way JPL's own `fpp-to-layout` and `fpp-check` do. That keeps the viewer's picture
+identical to what the build sees, and it means the exporter has to be rebuilt when a
+project moves to a new FPP version:
+
+- `tools/build-exporter.sh --project <dir>` builds against the version the project pins.
+  Usually nothing else is needed.
+- If JPL has changed the compiler's internal data structures, the exporter's source
+  needs a matching edit before it builds. It reads about a dozen of them.
+- `tools/bin/fpp.version` records the version built against, and `fprime-viz` warns when
+  a project uses a different one.
+
+## How it relates to the stock visualizer
+
+`fprime-util visualize` runs `fpp-to-layout`, `fpl-layout` and `fprime-visual`. That
+pipeline passes only instance names, port names and port numbers, so subtopologies,
+component kinds and port types never reach the viewer. `fpp-to-model` exports the
+resolved topology with all of that intact, and the viewer builds on it. ELK is still
+used for layout.
+
+## Licence
+
+Apache 2.0, the same as F Prime; see `LICENSE` and `NOTICE`. The test systems under
+`testbed/` are fictional spacecraft written for testing and do not describe any real
+vehicle.

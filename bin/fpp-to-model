@@ -1,0 +1,6 @@
+#!/bin/sh
+# Exports deployment topologies as JSON models for fprime-viz.
+here="$(cd "$(dirname "$0")" && pwd)"
+java="$("$here/java-for-fpp")" || exit 1
+exec "$java" --sun-misc-unsafe-memory-access=allow --enable-native-access=ALL-UNNAMED -Xss8M \
+  -cp "$here/../lib/fpp.jar:$here/../lib/fpp-to-model.jar" fprimeviz.FppToModel "$@"

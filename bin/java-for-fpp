@@ -1,0 +1,18 @@
+#!/bin/sh
+# Prints the java command to use for the FPP compiler, which needs JDK 23 or newer.
+# Looks in $FPP_JAVA_HOME, $JAVA_HOME, JDKs under ~/.local/jdk, then java on the PATH,
+# and takes the first one that is new enough.
+new_enough() {
+  major="$("$1" -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1)"
+  [ -n "$major" ] && [ "$major" -ge 23 ]
+}
+for home in "$FPP_JAVA_HOME" "$JAVA_HOME" "$HOME"/.local/jdk/*/Contents/Home "$HOME"/.local/jdk/*; do
+  if [ -n "$home" ] && [ -x "$home/bin/java" ] && new_enough "$home/bin/java"; then
+    echo "$home/bin/java"; exit 0
+  fi
+done
+if command -v java >/dev/null 2>&1 && new_enough java; then
+  command -v java; exit 0
+fi
+echo "fprime-viz: no Java 23 or newer found; install one, or set FPP_JAVA_HOME to it" >&2
+exit 1

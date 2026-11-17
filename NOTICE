@@ -1,0 +1,12 @@
+fprime-viz
+Copyright 2026 James Hollyer
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Packaged releases (tools/package.sh) include an unmodified build of the FPP compiler
+(https://github.com/nasa/fpp), Copyright California Institute of Technology, licensed
+under the Apache License, Version 2.0, and the elkjs layout library
+(https://github.com/kieler/elkjs), licensed under the Eclipse Public License 2.0.
+
+The test systems under testbed/ (Kestrel and Heron) are fictional spacecraft written
+for testing this tool. They do not describe any real vehicle or mission.

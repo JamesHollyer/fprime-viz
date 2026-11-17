@@ -1,0 +1,29 @@
+# Groups for the Kestrel deployment, used by fprime-viz.
+#
+# Subtopologies (CdhCore, ComCcsds, Gnc, Eps, ...) are grouped automatically.
+# These rules cover components declared directly in the deployment. A component
+# joins the first group with a matching rule:
+#   - someInstance              instance name (* and ? are wildcards)
+#   - component: "Thermal.*"    component type
+#   - connectedTo: someInstance has a connection to a matching instance
+# Anything left over is grouped automatically unless "auto" is false.
+version: 1
+groups:
+  - name: Fault protection
+    description: Mission modes, fault monitoring, safing and the watchdog
+    match:
+      - component: "Fsw.*"
+      - watchdogGpio
+      - safingSeq
+
+  - name: Thermal
+    description: Thermistors, the thermal controller and the heater circuits
+    match:
+      - component: "Thermal.*"
+      - "heater*Gpio"
+      - thermalI2c
+    groups:
+      - name: Heaters
+        match:
+          - "heater*"
+auto: true
