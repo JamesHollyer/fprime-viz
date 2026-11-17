@@ -21,6 +21,11 @@ export interface Group {
   /** Instances directly in this group (not in a child group) */
   instances: string[];
   status: Status;
+  /** For a group that has both nested groups and components of its own: a stand-in
+   *  group for those components, so a view of groups only can draw them as one box */
+  rest?: Group;
+  /** Set on a stand-in group: the group whose own components it holds */
+  restOf?: Group;
 }
 
 export interface GroupTree {
@@ -28,6 +33,8 @@ export interface GroupTree {
   byId: Map<string, Group>;
   /** Innermost group of each instance */
   groupOf: Map<string, Group>;
+  /** Stand-in groups (see Group.rest), by id. They are not in byId or in any children list. */
+  rests: Map<string, Group>;
 }
 
 // ---------------------------------------------------------------------------
@@ -232,12 +239,46 @@ export function buildGroups(u: Unified, sidecar?: Sidecar): GroupTree {
   };
   prune(root);
 
-  return { root, byId, groupOf };
+  const rests = new Map<string, Group>();
+  for (const g of byId.values()) {
+    if (g.kind === 'root' || !g.children.length || !g.instances.length) continue;
+    g.rest = {
+      id: `${g.id}#rest`, label: 'Other components', kind: 'auto',
+      origin: `Components of ${g.label} that are not in a nested group`,
+      parent: g, children: [], instances: g.instances, status: 'same', restOf: g,
+    };
+    rests.set(g.rest.id, g.rest);
+  }
+  return { root, byId, groupOf, rests };
 }
 
 /** Every instance in a group, including nested groups */
 export function allInstances(g: Group): string[] {
   return [...g.instances, ...g.children.flatMap(allInstances)];
+}
+
+/** How many groups deep a group sits: 1 for the top-level groups, 0 for the deployment */
+export function depthOf(g: Group): number {
+  let d = 0;
+  for (let p = g.parent; p; p = p.parent) d++;
+  return d;
+}
+
+/** Group levels for a view of groups only, `depth` levels deep: groups above that depth
+ *  are open if they have nested groups to show, and their own components are bundled. */
+export function groupDepthView(tree: GroupTree, depth: number): { open: string[]; bundled: string[] } {
+  const open: string[] = [], bundled: string[] = [];
+  for (const g of tree.byId.values()) {
+    if (g.kind === 'root' || depthOf(g) >= depth || !g.children.length) continue;
+    open.push(g.id);
+    if (g.rest) bundled.push(g.id);
+  }
+  return { open, bundled };
+}
+
+/** The deepest level of nested groups */
+export function maxGroupDepth(tree: GroupTree): number {
+  return Math.max(1, ...[...tree.byId.values()].map(depthOf));
 }
 
 /** Ancestors from the root down to the group's parent */

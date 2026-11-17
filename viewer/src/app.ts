@@ -4,7 +4,7 @@ import ELK from 'elkjs/lib/elk-api';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { stringify } from 'yaml';
 import type { Group, GroupTree, Sidecar } from './core/groups.ts';
-import { allInstances, ancestors, buildGroups, toSidecar } from './core/groups.ts';
+import { allInstances, ancestors, buildGroups, groupDepthView, maxGroupDepth, toSidecar } from './core/groups.ts';
 import type { Box, Layout, Point } from './core/layout.ts';
 import { LARGE_GRAPH_EDGES, layoutWithPortSides, setLayoutEngine } from './core/layout.ts';
 import type { Loc, MEndpoint, Model } from './core/model.ts';
@@ -78,6 +78,7 @@ function locText(l?: Loc): string {
 interface Shown {
   state: ViewState;
   mode: Mode;
+  depth: number;
   pinned: Set<string>;
 }
 
@@ -94,6 +95,8 @@ export class App {
   private tree: GroupTree;
   private state: ViewState;
   private mode: Mode = 'auto';
+  /** In Groups mode, how many levels of groups are open */
+  private depth = 1;
   private pinned = new Set<string>();
   private diagram: Diagram;
   private graph!: VGraph;
@@ -118,7 +121,7 @@ export class App {
     const hidden = new Set(this.u.layers.filter(l => l.kind !== 'graph').map(l => l.name));
     for (const name of session.sidecar?.layers?.hidden ?? []) hidden.add(name);
     for (const name of session.sidecar?.layers?.shown ?? []) hidden.delete(name);
-    this.state = { levels: new Map(), hiddenLayers: hidden, side: 'unified', changesOnly: false };
+    this.state = { levels: new Map(), hiddenLayers: hidden, side: 'unified', changesOnly: false, bundled: new Set() };
     this.diagram = new Diagram($('diagram') as unknown as SVGSVGElement, {
       onSelect: sel => this.select(sel, true),
       onOpen: id => this.toggleGroup(id),
@@ -162,8 +165,8 @@ export class App {
   }
 
   private snapshot(): Shown {
-    const { levels, hiddenLayers, side, changesOnly } = this.state;
-    return { state: { levels: new Map(levels), hiddenLayers: new Set(hiddenLayers), side, changesOnly }, mode: this.mode, pinned: new Set(this.pinned) };
+    const { levels, hiddenLayers, side, changesOnly, bundled } = this.state;
+    return { state: { levels: new Map(levels), hiddenLayers: new Set(hiddenLayers), side, changesOnly, bundled: new Set(bundled) }, mode: this.mode, depth: this.depth, pinned: new Set(this.pinned) };
   }
 
   /** Shows a notice while a layout runs for longer than a moment */
@@ -193,11 +196,12 @@ export class App {
     this.token++;
     restartLayoutWorker();
     this.setPending(undefined);
-    const { state, mode, pinned } = this.shown;
-    this.state = { ...state, levels: new Map(state.levels), hiddenLayers: new Set(state.hiddenLayers) };
+    const { state, mode, depth, pinned } = this.shown;
+    this.state = { ...state, levels: new Map(state.levels), hiddenLayers: new Set(state.hiddenLayers), bundled: new Set(state.bundled) };
     this.mode = mode;
+    this.depth = depth;
     this.pinned = new Set(pinned);
-    for (const b of $('detail').querySelectorAll('button')) b.classList.toggle('on', b.dataset.mode === mode);
+    this.markMode();
     for (const b of $('side').querySelectorAll('button')) b.classList.toggle('on', b.dataset.side === state.side);
     ($('only') as HTMLInputElement).checked = state.changesOnly;
     this.renderLayersTab();
@@ -214,21 +218,47 @@ export class App {
   // Detail level
   // -------------------------------------------------------------------------
 
-  private setMode(mode: Mode): void {
+  private markMode(): void {
+    for (const b of $('detail').querySelectorAll('button')) {
+      b.classList.toggle('on', b.dataset.mode === this.mode && (this.mode !== 'groups' || Number(b.dataset.depth ?? 1) === this.depth));
+    }
+  }
+
+  /** Sets the group levels for a mode, without redrawing */
+  private applyMode(mode: Mode, depth = 1): void {
     this.mode = mode;
+    this.depth = mode === 'groups' ? depth : 1;
     this.pinned.clear();
-    for (const b of $('detail').querySelectorAll('button')) b.classList.toggle('on', b.dataset.mode === mode);
-    if (mode !== 'auto') {
-      const level: Level = mode === 'groups' ? 0 : mode === 'components' ? 1 : 2;
+    this.markMode();
+    this.state.bundled = new Set();
+    if (mode === 'groups') {
+      // Groups only: open as many levels of nested groups as asked for
+      const view = groupDepthView(this.tree, this.depth);
+      this.state.levels = new Map(view.open.map(id => [id, 1 as Level]));
+      this.state.bundled = new Set(view.bundled);
+    } else if (mode !== 'auto') {
+      const level: Level = mode === 'components' ? 1 : 2;
       this.state.levels = new Map([...this.tree.byId.values()].map(g => [g.id, level]));
     } else {
       this.state.levels = new Map();
     }
+  }
+
+  private setMode(mode: Mode, depth = 1): void {
+    this.applyMode(mode, depth);
     void this.refresh({ animate: true, fit: true });
   }
 
   /** Double-click: open or close a group and keep it that way */
   private toggleGroup(id: string): void {
+    const rest = this.tree.rests.get(id)?.restOf;
+    if (rest) {
+      // The "Other components" box: show those components
+      this.state.bundled?.delete(rest.id);
+      clearTimeout(this.panelTimer);
+      void this.refresh({ animate: true, then: prev => { this.frameAfterChange([rest], prev, true); this.select(undefined); } });
+      return;
+    }
     const g = this.tree.byId.get(id);
     if (!g || g.kind === 'root') return;
     const open = levelOf(this.state, g) === 0;
@@ -429,7 +459,23 @@ export class App {
       this.state.changesOnly = (ev.target as HTMLInputElement).checked;
       void this.refresh({ animate: true, fit: true });
     };
-    for (const b of $('detail').querySelectorAll('button')) b.onclick = () => this.setMode(b.dataset.mode as Mode);
+    // One Groups button per level of nested groups
+    const deepest = maxGroupDepth(this.tree);
+    const groupsButton = $('detail').querySelector<HTMLButtonElement>('button[data-mode="groups"]')!;
+    if (deepest > 1) {
+      groupsButton.textContent = 'Groups 1';
+      groupsButton.dataset.depth = '1';
+      groupsButton.title = 'Top-level groups only';
+      let after: HTMLElement = groupsButton;
+      for (let d = 2; d <= deepest; d++) {
+        const b = h('button', { title: `Groups, ${d} levels deep` }, String(d));
+        b.dataset.mode = 'groups';
+        b.dataset.depth = String(d);
+        after.after(b);
+        after = b;
+      }
+    }
+    for (const b of $('detail').querySelectorAll('button')) b.onclick = () => this.setMode(b.dataset.mode as Mode, Number(b.dataset.depth ?? 1));
     $('fit').onclick = () => this.fit(true);
 
     const tabs = $('tabs');
@@ -802,10 +848,7 @@ export class App {
     const q = new URLSearchParams(location.search);
     const detail = q.get('detail') as Mode | null;
     if (detail && ['groups', 'components', 'ports'].includes(detail)) {
-      this.mode = detail;
-      const level: Level = detail === 'groups' ? 0 : detail === 'components' ? 1 : 2;
-      this.state.levels = new Map([...this.tree.byId.values()].map(g => [g.id, level]));
-      for (const b of $('detail').querySelectorAll('button')) b.classList.toggle('on', b.dataset.mode === detail);
+      this.applyMode(detail, Math.max(1, Math.min(maxGroupDepth(this.tree), Number(q.get('depth')) || 1)));
     }
     for (const part of (q.get('open') ?? '').split(',').filter(Boolean)) {
       const [label, level] = part.split(':');

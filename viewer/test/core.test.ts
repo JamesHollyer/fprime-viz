@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildGroups, toSidecar, type Sidecar } from '../src/core/groups.ts';
+import { buildGroups, depthOf, groupDepthView, maxGroupDepth, toSidecar, type Sidecar } from '../src/core/groups.ts';
 import { layoutGraph, layoutWithPortSides } from '../src/core/layout.ts';
 import { unify } from '../src/core/unified.ts';
 import { buildView, type Level, type ViewState } from '../src/core/view.ts';
@@ -272,5 +272,54 @@ describe('layout robustness', () => {
         for (const e of v.edges) expect(layout.routes.get(e.id)?.length ?? 0, `${side} ${g.label} ${e.id}`).toBeGreaterThanOrEqual(2);
       }
     }
+  });
+});
+
+describe('group depth', () => {
+  const u = unify(base);
+  const tree = buildGroups(u);
+  const view = (depth: number) => {
+    const d = groupDepthView(tree, depth);
+    return buildView(u, tree, { ...state(d.open.map(id => [id, 1] as [string, Level])), bundled: new Set(d.bundled) });
+  };
+  const count = (v: ReturnType<typeof view>, kind: string) => [...v.nodes.values()].filter(n => n.kind === kind && n.id !== v.root.id).length;
+
+  it('finds the nesting of the Kestrel subtopologies', () => {
+    expect(maxGroupDepth(tree)).toBe(3);
+    const framing = [...tree.byId.values()].find(g => g.label === 'FramingSubtopology')!;
+    expect(depthOf(framing)).toBe(2);
+  });
+
+  it('shows only top-level groups at depth 1', () => {
+    const v = view(1);
+    expect(count(v, 'instance')).toBe(0);
+    expect([...v.nodes.values()].every(n => n.id === v.root.id || n.collapsed)).toBe(true);
+  });
+
+  it('opens one more level of groups per step, never showing components', () => {
+    const v2 = view(2), v3 = view(3);
+    expect(count(v2, 'instance')).toBe(0);
+    expect(count(v3, 'instance')).toBe(0);
+    expect(v2.nodes.get([...tree.byId.values()].find(g => g.label === 'ComCcsds')!.id)!.collapsed).toBe(false);
+    expect([...v2.nodes.values()].find(n => n.label === 'FramingSubtopology')!.collapsed).toBe(true);
+    expect([...v3.nodes.values()].find(n => n.label === 'FramingSubtopology')!.collapsed).toBe(false);
+    expect([...v3.nodes.values()].some(n => n.label === 'TmTcFraming' && n.collapsed)).toBe(true);
+    // A group with no nested groups stays one box however deep the view goes
+    expect([...v3.nodes.values()].find(n => n.label === 'CdhCore')!.collapsed).toBe(true);
+  });
+
+  it('bundles the components an open group holds directly', () => {
+    const v = view(2);
+    const comCcsds = [...tree.byId.values()].find(g => g.label === 'ComCcsds')!;
+    expect(comCcsds.rest?.instances.length).toBeGreaterThan(0);
+    const rest = v.nodes.get(comCcsds.rest!.id)!;
+    expect(rest.collapsed).toBe(true);
+    expect(rest.sublabel).toBe(`${comCcsds.instances.length} component${comCcsds.instances.length === 1 ? '' : 's'}`);
+    // Every instance is still represented, so no connection is lost
+    for (const i of u.instances) expect(v.repOf.get(i.name), i.name).toBeDefined();
+    // Without bundling the same components are drawn one by one
+    const plain = buildView(u, tree, state([[comCcsds.id, 1]]));
+    expect(plain.nodes.has(comCcsds.rest!.id)).toBe(false);
+    expect(plain.nodes.has(comCcsds.instances[0])).toBe(true);
   });
 });

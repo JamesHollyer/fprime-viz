@@ -15,7 +15,8 @@ stock visualizer lacks:
 Two ways. Either way the project you view needs nothing new: only its usual
 `fprime-util generate`.
 
-**A packaged release** needs nothing compiled or downloaded on the machine that uses it:
+**A packaged release** needs nothing compiled or downloaded on the machine that uses it.
+It comes as a tarball, or straight from git (below):
 
 | Needs | Version | Why |
 |---|---|---|
@@ -35,8 +36,38 @@ often too old: a JDK from [Adoptium](https://adoptium.net) unpacked anywhere, wi
 `FPP_JAVA_HOME` pointing at it, and Node from [nodejs.org](https://nodejs.org) or `nvm`
 both work without administrator rights.
 
+**Straight from git.** The `release` branch of this repository holds the same package,
+so a clone of that branch runs as it is, and `git pull` updates it:
+
+```sh
+git clone -b release <repository url> fprime-viz
+fprime-viz/bin/fprime-viz view path/to/MyProject/MyDeployment
+```
+
+**As a git submodule of an F Prime project**, so that everyone on the project uses the
+same version of the tool:
+
+```sh
+# Once, in the project
+git submodule add -b release <repository url> tools/fprime-viz
+git commit -m "Add the fprime-viz topology viewer"
+
+# Everyone else, after pulling that commit
+git submodule update --init tools/fprime-viz
+tools/fprime-viz/bin/fprime-viz view MyDeployment
+
+# To move the project to a newer version of the tool
+git submodule update --remote tools/fprime-viz
+git commit -am "Update fprime-viz"
+```
+
+Use the `release` branch for this, not `main`: `main` is the source and does not run
+until it is built. The tool is not part of the F Prime build; it only has to be checked
+out.
+
 **From this repository**, to build a release for another FPP version or to work on the
 tool, see [Building](#building).
+A release is published to the `release` branch with `tools/publish-release.sh`.
 
 ## Quick start
 
@@ -110,6 +141,10 @@ uses. It warns on a mismatch and prints the command to rebuild it:
 | `Esc` | Clear the selection |
 
 The **Groups / Components / Ports** buttons fix the detail level for the whole system.
+When groups are nested (a subtopology that contains other subtopologies), **Groups**
+becomes **Groups 1 · 2 · 3**: each step opens one more level of nested groups without
+showing any components. Components that an open group holds directly are drawn as one
+**Other components** box; double-click it to see them.
 
 The **Layers** tab shows or hides connections. Scheduling and the pattern connections
 (commands, events, telemetry, time, health, parameters) are hidden at first because

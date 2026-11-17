@@ -16,6 +16,8 @@ export interface ViewState {
   hiddenLayers: Set<string>;
   side: Side;
   changesOnly: boolean;
+  /** Open groups whose own components are drawn as one "Other components" box */
+  bundled?: Set<string>;
 }
 
 export interface Badge {
@@ -213,9 +215,25 @@ export function buildView(u: Unified, tree: GroupTree, state: ViewState, measure
         const c = groupNode(child, node);
         if (c) node.children.push(c);
       }
-      for (const n of g.instances) {
-        const i = instances.get(n)!;
-        if (instanceVisible(i)) node.children.push(instanceNode(i, node, level));
+      const own = g.instances.filter(n => instanceVisible(instances.get(n)!));
+      if (g.rest && state.bundled?.has(g.id) && own.length) {
+        const sublabel = `${own.length} component${own.length === 1 ? '' : 's'}`;
+        const rest: VNode = {
+          id: g.rest.id, kind: 'group', label: g.rest.label, sublabel,
+          parent: node, children: [], group: g.rest, level: 0, collapsed: true, ports: [],
+          status: 'same', badge: badgeOf(own),
+          width: 0,
+          height: SIZES.groupHeight, depth: node.depth + 1,
+        };
+        // Leave room for the change badges, which sit at the right of the label
+        const chips = [rest.badge.added && `+${rest.badge.added}`, rest.badge.removed && `-${rest.badge.removed}`, rest.badge.changed && `~${rest.badge.changed}`]
+          .filter((c): c is string => !!c).reduce((w, c) => w + c.length * 7 + 14, 0);
+        rest.width = Math.max(measure(g.rest.label, 15, true) + 44 + chips, measure(sublabel, 11) + 44, SIZES.groupMinWidth);
+        nodes.set(rest.id, rest);
+        for (const n of own) repOf.set(n, rest);
+        node.children.push(rest);
+      } else {
+        for (const n of own) node.children.push(instanceNode(instances.get(n)!, node, level));
       }
     }
     return node;
