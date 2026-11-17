@@ -37,7 +37,7 @@ else
 fi
 
 # Replace the branch's contents with the package
-git -C "$work/tree" rm -rq --ignore-unmatch . >/dev/null
+git -C "$work/tree" rm -rfq --ignore-unmatch . >/dev/null
 find "$work/tree" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 tar -xzf "release/$name.tar.gz" -C "$work/tree" --strip-components=1
 cat > "$work/tree/.gitattributes" <<'EOF'
