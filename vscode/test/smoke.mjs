@@ -16,7 +16,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const [deployment, gitDeployment, needsFull] = process.argv.slice(2);
 assert.ok(deployment, 'usage: node test/smoke.mjs <deployment folder> [<deployment folder in git>]');
 
-const seen = { errors: [], warnings: [], infos: [], opened: [], panels: [], picks: [] };
+const seen = { errors: [], warnings: [], infos: [], opened: [], panels: [], picks: [], external: [] };
 let nextPick, nextChoice;
 const commands = new Map();
 class Position { constructor(line, character) { this.line = line; this.character = character; } }
@@ -26,7 +26,8 @@ const vscode = {
   ViewColumn: { Active: -1, Beside: -2 },
   ProgressLocation: { Notification: 15 },
   QuickPickItemKind: { Separator: -1, Default: 0 },
-  Uri: { file: p => ({ scheme: 'file', fsPath: p }) },
+  Uri: { file: p => ({ scheme: 'file', fsPath: p }), parse: s => ({ scheme: 'http', toString: () => s }) },
+  env: { asExternalUri: async uri => uri, openExternal: async uri => { seen.external.push(uri.toString()); return true; } },
   commands: { registerCommand: (id, fn) => { commands.set(id, fn); return { dispose() {} }; } },
   workspace: {
     workspaceFolders: undefined,
@@ -68,7 +69,7 @@ const load = Module._load;
 Module._load = (request, ...rest) => (request === 'vscode' ? vscode : load(request, ...rest));
 const extension = require(join(here, '../out/extension.js'));
 extension.activate({ extensionPath: join(here, '..'), subscriptions: [] });
-assert.deepEqual([...commands.keys()].sort(), ['fprimeViz.clean', 'fprimeViz.compare', 'fprimeViz.refresh', 'fprimeViz.visualize']);
+assert.deepEqual([...commands.keys()].sort(), ['fprimeViz.clean', 'fprimeViz.compare', 'fprimeViz.openInBrowser', 'fprimeViz.refresh', 'fprimeViz.visualize']);
 
 // Visualize
 await commands.get('fprimeViz.visualize')(vscode.Uri.file(deployment));
@@ -91,6 +92,18 @@ assert.equal(seen.opened.length, 1, `opens ${loc.file}; warnings: ${seen.warning
 assert.ok(existsSync(seen.opened[0].file));
 assert.equal(seen.opened[0].line, loc.line);
 console.log(`open source: ${seen.opened[0].file}:${seen.opened[0].line}`);
+
+// Open in browser: the same diagram, served locally
+panel.receive({ type: 'browser' });
+for (let i = 0; i < 50 && !seen.external.length; i++) await new Promise(r => setTimeout(r, 100));
+assert.equal(seen.external.length, 1, `the browser is asked to open; errors: ${seen.errors}`);
+assert.match(seen.external[0], /^http:\/\/127\.0\.0\.1:\d+\/$/);
+const served = await (await fetch(`${seen.external[0]}session.json`)).json();
+assert.equal(served.after.instances.length, session.after.instances.length, 'the browser gets the same model');
+assert.equal((await fetch(seen.external[0])).status, 200);
+await commands.get('fprimeViz.openInBrowser')();
+assert.equal(seen.external[1], seen.external[0], 'asking again reuses the same viewer');
+console.log(`open in browser: ${seen.external[0]}`);
 
 // Refresh reloads the page
 const before = panel.html;
@@ -137,4 +150,5 @@ if (gitDeployment && needsFull) {
   assert.match(seen.infos.at(-1) ?? '', /no generated checkout/);
   console.log(`clean: "${seen.infos.at(-2)}"`);
 }
+extension.deactivate();
 console.log('ok');

@@ -2,7 +2,7 @@
   "name": "fprime-viz",
   "displayName": "F Prime Topology Viewer",
   "description": "Visualize and compare F Prime topologies: logical zoom from groups to ports, and a comparison view against any git revision.",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "publisher": "fprime-viz",
   "license": "Apache-2.0",
   "private": true,
@@ -41,6 +41,12 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "fprimeViz.openInBrowser",
+        "title": "Open Topology in Browser",
+        "category": "F Prime",
+        "icon": "$(link-external)"
+      },
+      {
         "command": "fprimeViz.clean",
         "title": "Remove Generated Revision Checkouts",
         "category": "F Prime"
@@ -64,11 +70,20 @@
           "command": "fprimeViz.refresh",
           "when": "activeWebviewPanelId == 'fprimeViz.topology'",
           "group": "navigation"
+        },
+        {
+          "command": "fprimeViz.openInBrowser",
+          "when": "activeWebviewPanelId == 'fprimeViz.topology'",
+          "group": "navigation"
         }
       ],
       "commandPalette": [
         {
           "command": "fprimeViz.refresh",
+          "when": "activeWebviewPanelId == 'fprimeViz.topology'"
+        },
+        {
+          "command": "fprimeViz.openInBrowser",
           "when": "activeWebviewPanelId == 'fprimeViz.topology'"
         }
       ]

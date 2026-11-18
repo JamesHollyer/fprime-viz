@@ -39,6 +39,11 @@ function text(content: string, attrs: Record<string, string | number>, cls: stri
   return t;
 }
 
+/** How far a name may be enlarged when zoomed out and still fit its box: at least 1 */
+function fitScale(...limits: number[]): string {
+  return Math.max(1, Math.min(...limits)).toFixed(2);
+}
+
 /** Orthogonal route with rounded corners */
 function pathOf(pts: Point[], radius = 6): string {
   if (pts.length < 2) return '';
@@ -76,6 +81,8 @@ export class Diagram {
   private readonly groupLayer: SVGGElement;
   private readonly edgeLayer: SVGGElement;
   private readonly nodeLayer: SVGGElement;
+  /** Arrowheads drawn for highlighted lines (see updateHeads) */
+  private heads = new WeakMap<SVGGElement, { line: SVGPathElement; total: number; end: SVGPathElement; start?: SVGPathElement; dashed: boolean }>();
   private readonly events: DiagramEvents;
   private nodeEls = new Map<string, SVGGElement>();
   private edgeEls = new Map<string, SVGGElement>();
@@ -143,6 +150,9 @@ export class Diagram {
   private applyTransform(): void {
     const { k, x, y } = this.transform;
     this.viewport.setAttribute('transform', `translate(${x},${y}) scale(${k})`);
+    // Highlighted lines keep a minimum thickness on screen (style.css)
+    this.svg.style.setProperty('--k', String(k));
+    this.updateHeads();
     this.svg.classList.toggle('zoom-far', k < 0.3);
     this.svg.classList.toggle('zoom-mid', k >= 0.3 && k < 0.55);
   }
@@ -243,22 +253,30 @@ export class Diagram {
       g.classList.add('open', `kind-${n.group!.kind}`);
       g.append(el('rect', { width: box.w, height: box.h, rx: 12 }, 'frame'));
       g.append(el('rect', { width: box.w, height: SIZES.groupTitle, rx: 12 }, 'title-hit'));
-      const title = text(n.label, { x: 16, y: 23 }, 'group-title');
-      g.append(title);
-      this.badges(g, n, 16 + n.label.length * 8.6 + 14, 11);
+      // The title and its badges grow together when zoomed out, up to the group's width
+      const row = el('g', {}, 'title-row');
+      row.append(text(n.label, { x: 16, y: 23 }, 'group-title'));
+      const titleWidth = n.label.length * 8.6 + 14;
+      const badgeWidth = this.badges(row, n, 16 + titleWidth, 11);
+      row.style.setProperty('--fit', fitScale((box.w - 32) / (titleWidth + badgeWidth), 3.5));
+      g.append(row);
     } else if (n.kind === 'group') {
       g.classList.add('collapsed', `kind-${n.group!.kind}`);
       g.append(el('rect', { x: 5, y: 5, width: box.w, height: box.h, rx: 10 }, 'stack'));
       g.append(el('rect', { width: box.w, height: box.h, rx: 10 }, 'frame'));
-      g.append(text(n.label, { x: 18, y: 29 }, 'group-name'));
+      const name = text(n.label, { x: 18, y: 29 }, 'group-name');
+      g.append(name);
       g.append(text(n.sublabel, { x: 18, y: 49 }, 'sub'));
-      this.badges(g, n, box.w - 12, 12, true);
+      const badgeWidth = this.badges(g, n, box.w - 12, 12, true);
+      name.style.setProperty('--fit', fitScale((box.w - 32 - badgeWidth) / (n.label.length * 15 * 0.62), (box.h - 14) / 18));
     } else {
       const i = n.instance!;
       g.classList.add(`kind-${i.kind}`);
       g.append(el('rect', { width: box.w, height: box.h, rx: 6 }, 'frame'));
       g.append(el('path', { d: `M0,6 a6,6 0 0 1 6,-6 h0 v${box.h} h0 a6,6 0 0 1 -6,-6 z` }, 'accent'));
-      g.append(text(n.label, { x: 16, y: 20 }, 'name'));
+      const name = text(n.label, { x: 16, y: 20 }, 'name');
+      name.style.setProperty('--fit', fitScale((box.w - 26) / (n.label.length * 13 * 0.62), (box.h - 10) / 16));
+      g.append(name);
       g.append(text(n.sublabel, { x: 16, y: 35 }, 'sub'));
       const kind = text(i.kind[0].toUpperCase(), { x: box.w - 10, y: 18, 'text-anchor': 'end' }, 'kind-letter');
       const tip = el('title');
@@ -289,12 +307,13 @@ export class Diagram {
     return g;
   }
 
-  private badges(g: SVGGElement, n: VNode, x: number, y: number, rightAligned = false): void {
+  /** Draws the change badges; returns the width they take */
+  private badges(g: SVGGElement, n: VNode, x: number, y: number, rightAligned = false): number {
     const parts: [string, string][] = [];
     if (n.badge.added) parts.push([`+${n.badge.added}`, 'added']);
     if (n.badge.removed) parts.push([`−${n.badge.removed}`, 'removed']);
     if (n.badge.changed) parts.push([`~${n.badge.changed}`, 'changed']);
-    if (!parts.length) return;
+    if (!parts.length) return 0;
     const widths = parts.map(([t]) => t.length * 7 + 10);
     let cursor = rightAligned ? x - widths.reduce((a, b) => a + b + 4, -4) : x;
     parts.forEach(([label, cls], i) => {
@@ -304,6 +323,7 @@ export class Diagram {
       g.append(chip);
       cursor += widths[i] + 4;
     });
+    return widths.reduce((a, b) => a + b + 4, 0);
   }
 
   private drawEdge(e: VEdge, pts: Point[]): SVGGElement {
@@ -315,6 +335,7 @@ export class Diagram {
     const width = bundle ? Math.min(6, 1.4 + Math.log2(count) * 0.9) : 1.3;
     g.append(el('path', { d }, 'hit'));
     const line = el('path', { d, 'stroke-width': width, 'marker-end': `url(#arrow-${e.status}-end)` }, 'line');
+    line.style.setProperty('--w', String(width));
     if (bundle && e.reverse > 0) line.setAttribute('marker-start', `url(#arrow-${e.status}-start)`);
     g.append(line);
     if (count > 1 || e.added || e.removed) {
@@ -361,6 +382,58 @@ export class Diagram {
     this.svg.classList.toggle('has-focus', nodes.size + edges.size > 0);
     for (const [id, g] of this.nodeEls) g.classList.toggle('focus', nodes.has(id));
     for (const [id, g] of this.edgeEls) g.classList.toggle('focus', edges.has(id));
+    this.updateHeads();
+  }
+
+  /**
+   * Arrowheads of highlighted lines. Zoomed out, a highlighted line is drawn thicker
+   * (style.css) and needs an arrowhead to match, which is often longer than the last
+   * straight stretch into the port. So the head is drawn here instead of as a marker:
+   * its tip is the end of the line and its base sits on the line, however that bends,
+   * and the line itself stops at the base.
+   */
+  private updateHeads(): void {
+    const selecting = this.svg.classList.contains('has-selection');
+    const size = Math.max(8, 7.5 / this.transform.k);
+    for (const g of this.edgeEls.values()) {
+      const on = (selecting && g.classList.contains('related')) || g.classList.contains('focus');
+      let h = this.heads.get(g);
+      if (!on) {
+        if (h) {
+          h.end.remove(); h.start?.remove();
+          h.line.style.strokeDasharray = '';
+          g.classList.remove('headed');
+          this.heads.delete(g);
+        }
+        continue;
+      }
+      if (!h) {
+        const line = g.querySelector<SVGPathElement>('.line');
+        if (!line) continue;
+        const status = /status-(\w+)/.exec(g.getAttribute('class') ?? '')?.[1] ?? 'same';
+        const make = () => { const head = el('path', {}, `head arrow ${status}`); g.append(head); return head; };
+        h = { line, total: line.getTotalLength(), end: make(), start: line.hasAttribute('marker-start') ? make() : undefined, dashed: status === 'removed' };
+        g.classList.add('headed');
+        this.heads.set(g, h);
+      }
+      const len = Math.min(size, h.total / (h.start ? 2.4 : 1.2));
+      const place = (head: SVGPathElement, tipAt: number, baseAt: number) => {
+        const tip = h!.line.getPointAtLength(tipAt), on = h!.line.getPointAtLength(baseAt);
+        const d = Math.hypot(tip.x - on.x, tip.y - on.y) || 1;
+        const ux = (tip.x - on.x) / d, uy = (tip.y - on.y) / d;
+        const bx = tip.x - ux * len, by = tip.y - uy * len, half = len / 2;
+        head.setAttribute('d', `M${tip.x},${tip.y} L${bx - uy * half},${by + ux * half} L${bx + uy * half},${by - ux * half} Z`);
+      };
+      place(h.end, h.total, h.total - len);
+      if (h.start) place(h.start, 0, len);
+      // The line stops inside the head, so that a thick line does not blunt the tip
+      if (!h.dashed) {
+        const cut = len * 0.7;
+        h.line.style.strokeDasharray = h.start
+          ? `0 ${cut} ${Math.max(0, h.total - 2 * cut)} ${h.total + 1}`
+          : `${Math.max(0, h.total - cut)} ${h.total + 1}`;
+      }
+    }
   }
 
   private applySelection(): void {
@@ -391,6 +464,11 @@ export class Diagram {
       g.classList.toggle('related', on);
       if (on) this.edgeLayer.append(g);
     }
+    // Their names may be drawn larger than their boxes when zoomed out: keep them on top
+    for (const [id, g] of this.nodeEls) {
+      if (nodes.has(id) && g.parentNode === this.nodeLayer) this.nodeLayer.append(g);
+    }
+    this.updateHeads();
   }
 
   // -------------------------------------------------------------------------

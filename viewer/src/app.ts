@@ -14,7 +14,7 @@ import type { Level, Measure, VGraph, ViewState } from './core/view.ts';
 import { buildView, levelOf, portDetail } from './core/view.ts';
 import type { Selection } from './diagram.ts';
 import { Diagram } from './diagram.ts';
-import { canOpenSource, openSource } from './host.ts';
+import { canOpenInBrowser, canOpenSource, openInBrowser, openSource } from './host.ts';
 
 export interface Session {
   after: Model;
@@ -429,10 +429,20 @@ export class App {
     });
   }
 
+  /** A change that is about one component: added, removed or changed. It is shown by
+   *  selecting that component, exactly as a click on it in the diagram does. */
+  private static aboutOneInstance(c: Change | undefined): boolean {
+    return !!c && c.category === 'instance' && c.instances.length === 1;
+  }
+
   private focusChange(c: Change): void {
     this.activeChange = this.activeChange === c ? undefined : c;
     for (const e of document.querySelectorAll('.change')) e.classList.toggle('on', (e as HTMLElement).dataset.id === String(this.activeChange?.id));
-    if (!this.activeChange) { this.applyFocus(); return; }
+    if (!this.activeChange) {
+      this.applyFocus();
+      if (App.aboutOneInstance(c)) this.select(undefined);
+      return;
+    }
     this.select(undefined);
     // Make sure the layers that carry these connections are visible
     let layersChanged = false;
@@ -441,13 +451,14 @@ export class App {
       if (this.state.hiddenLayers.delete(layer)) layersChanged = true;
     }
     if (layersChanged) this.renderLayersTab();
-    this.reveal(c.instances, { ports: c.category !== 'instance' || c.kind === 'changed' });
+    this.reveal(c.instances, { ports: c.category !== 'instance' || c.kind === 'changed', select: App.aboutOneInstance(c) });
   }
 
   private applyFocus(): void {
     const c = this.activeChange;
     const nodes = new Set<string>(), edges = new Set<string>();
-    if (c && this.graph) {
+    // A change about one component is shown as a selection instead (see focusChange)
+    if (c && this.graph && !App.aboutOneInstance(c)) {
       for (const name of c.instances) {
         const rep = this.graph.repOf.get(name);
         if (rep) nodes.add(rep.id);
@@ -506,6 +517,8 @@ export class App {
     }
     for (const b of $('detail').querySelectorAll('button')) b.onclick = () => this.setMode(b.dataset.mode as Mode, Number(b.dataset.depth ?? 1));
     $('fit').onclick = () => this.fit(true);
+    $('browser').hidden = !canOpenInBrowser;
+    $('browser').onclick = () => openInBrowser();
 
     const tabs = $('tabs');
     const show = (name: string) => {

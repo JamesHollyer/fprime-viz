@@ -2,7 +2,7 @@
 // (tool/lib/cli.mjs) finds the FPP files and runs the compiler, and the bundled viewer
 // (tool/lib/viewer) draws the result in a panel.
 
-import { execFile, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -40,6 +40,8 @@ const NEEDS_FULL = 3;
 let log: vscode.OutputChannel;
 let toolDir = '';
 const panels = new Set<TopologyPanel>();
+/** Local viewers started for "Open in browser"; they end with the window */
+const servers = new Set<ChildProcess>();
 
 export function activate(context: vscode.ExtensionContext): void {
   log = vscode.window.createOutputChannel('F Prime Topology');
@@ -53,12 +55,14 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('fprimeViz.visualize', (uri?: vscode.Uri) => open(uri, false)),
     vscode.commands.registerCommand('fprimeViz.compare', (uri?: vscode.Uri) => open(uri, true)),
     vscode.commands.registerCommand('fprimeViz.refresh', () => [...panels].find(p => p.active)?.reload()),
+    vscode.commands.registerCommand('fprimeViz.openInBrowser', () => [...panels].find(p => p.active)?.openInBrowser()),
     vscode.commands.registerCommand('fprimeViz.clean', clean),
   );
 }
 
 export function deactivate(): void {
   for (const p of panels) p.dispose();
+  for (const s of servers) s.kill();
 }
 
 // ---------------------------------------------------------------------------
@@ -275,6 +279,8 @@ class TopologyPanel {
   private readonly panel: vscode.WebviewPanel;
   private readonly viewerDir = path.join(toolDir, 'lib', 'viewer');
   private loads = 0;
+  /** The local viewer serving this panel's diagram to a browser, once asked for */
+  private browser?: { child: ChildProcess; url: string };
 
   constructor(private readonly request: Request, private session: Session) {
     const name = session.after.topology.split('.').pop() ?? 'Topology';
@@ -297,11 +303,59 @@ class TopologyPanel {
     this.panel.dispose();
   }
 
+  /**
+   * Shows the same diagram in a browser window, where there is more room. The tool
+   * serves it from this machine (127.0.0.1 only) until the VS Code window closes;
+   * nothing is read or analysed again.
+   */
+  async openInBrowser(): Promise<void> {
+    try {
+      if (!this.browser) this.browser = await this.startViewer();
+      // In a remote window (WSL, SSH) this also forwards the port to the local machine
+      const address = await vscode.env.asExternalUri(vscode.Uri.parse(this.browser.url));
+      await vscode.env.openExternal(address);
+    } catch (e) {
+      void vscode.window.showErrorMessage(`F Prime topology: could not open the browser: ${(e as Error).message}`);
+    }
+  }
+
+  private startViewer(): Promise<{ child: ChildProcess; url: string }> {
+    const { after, before, labels, sidecar } = this.session;
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fprime-viz-vscode-')), 'session.json');
+    fs.writeFileSync(file, JSON.stringify({ after, before, labels, sidecar }));
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(toolDir, 'lib', 'cli.mjs'), 'open', file, '--no-open'],
+        { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+      servers.add(child);
+      let said = '';
+      const listen = (d: unknown) => {
+        said += String(d);
+        const url = /viewer at (http:\/\/\S+)/.exec(said)?.[1];
+        if (url) resolve({ child, url });
+      };
+      child.stdout.on('data', listen);
+      child.stderr.on('data', listen);
+      child.on('error', reject);
+      child.on('close', () => {
+        servers.delete(child);
+        if (this.browser?.child === child) this.browser = undefined;
+        reject(new Error(said.trim() || 'the viewer stopped'));
+      });
+    });
+  }
+
+  private stopViewer(): void {
+    this.browser?.child.kill();
+    this.browser = undefined;
+  }
+
   /** Reads the project again and redraws */
   async reload(): Promise<void> {
     const session = await loadSession(this.request);
     if (!session) return;
     this.session = session;
+    // A browser window opened earlier keeps what it has; the next one gets the new reading
+    this.stopViewer();
     this.panel.webview.html = this.html();
   }
 
@@ -327,6 +381,8 @@ class TopologyPanel {
     if (message.type === 'ready') {
       const { after, before, labels, sidecar } = this.session;
       void this.panel.webview.postMessage({ type: 'session', session: { after, before, labels, sidecar } });
+    } else if (message.type === 'browser') {
+      void this.openInBrowser();
     } else if (message.type === 'open' && message.file) {
       void this.openSource(message.file, message.line, message.col, message.side === 'before');
     }

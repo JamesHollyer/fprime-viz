@@ -41,6 +41,7 @@ Usage:
   fprime-viz summary <before> <after>             Markdown summary of the changes
   fprime-viz summary --base <git-ref> | --since <branch> [deployment-dir]
   fprime-viz export <deployment-dir> [-o out-dir] write the model JSON
+  fprime-viz open <session.json>                  show a document written by "session"
   fprime-viz clean [dir] | clean --all            remove the checkout that --full keeps
       for the repository holding <dir> (default: here), or for every repository
 
@@ -730,6 +731,13 @@ function main(): void {
         sidecar: loadSidecar(args, after, project, inputs),
         roots: inputs.roots, baseRoots: baseRoots.length ? baseRoots : undefined, projectRoot: inputs.projectRoot,
       });
+      break;
+    }
+    case 'open': {
+      // Shows a document written by "session" in the browser: how the VS Code extension
+      // hands the diagram in its panel to a browser window, with nothing read again
+      if (!a || !existsSync(a)) die('usage: fprime-viz open <session.json>');
+      serve(JSON.parse(readFileSync(a, 'utf8')) as object, args);
       break;
     }
     case 'clean': {

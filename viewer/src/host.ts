@@ -18,6 +18,14 @@ export function openSource(loc: Loc | undefined, side: 'before' | 'after' = 'aft
   if (loc?.file) vscode?.postMessage({ type: 'open', file: loc.file, line: loc.line, col: loc.col, side });
 }
 
+/** True inside an editor panel, where the diagram can also be handed to a browser window */
+export const canOpenInBrowser = vscode !== undefined;
+
+/** Asks the editor to show this diagram in a browser window */
+export function openInBrowser(): void {
+  vscode?.postMessage({ type: 'browser' });
+}
+
 /** Keeps the page's light or dark colours in step with the VS Code colour theme */
 export function followEditorTheme(): void {
   if (!vscode) return;
