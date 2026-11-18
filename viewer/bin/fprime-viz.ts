@@ -413,6 +413,45 @@ function removeCheckout(dir: string): boolean {
   return had;
 }
 
+/**
+ * Brings the submodules of the checkout `wt` to the commits it pins, nested ones too.
+ * `main` is the same directory in the user's working tree: a submodule already cloned
+ * there is cloned from that copy, and only what it lacks is fetched from its remote.
+ * Returns the path of a submodule that could not be updated.
+ */
+function updateSubmodules(log: string, wt: string, main: string | undefined): string | undefined {
+  const links = git(wt, 'ls-files', '--stage').split('\n').filter(l => l.startsWith('160000'))
+    .map(l => ({ path: l.split('\t')[1], sha: l.split(' ')[1] }));
+  if (!links.length) return undefined;
+  const names = new Map<string, string>();
+  try {
+    for (const line of git(wt, 'config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$').split('\n')) {
+      const found = /^submodule\.(.+)\.path (.+)$/.exec(line);
+      if (found) names.set(found[2], found[1]);
+    }
+  } catch { /* no .gitmodules: names equal paths */ }
+  for (const { path, sha } of links) {
+    const local = main && existsSync(join(main, path, '.git')) ? join(main, path) : undefined;
+    const plain = ['submodule', 'update', '--init', '--', path];
+    let ok = false;
+    if (local) {
+      const fromLocal = ['-c', 'protocol.file.allow=always', '-c', `submodule.${names.get(path) ?? path}.url=${local}`, ...plain];
+      ok = logged(log, wt, 'git', fromLocal);
+      if (!ok && existsSync(join(wt, path, '.git'))) {
+        // The local clone does not have the commit: fetch just that from where the clone came from
+        let url = '';
+        try { url = git(local, 'remote', 'get-url', 'origin').trim(); } catch { /* no remote */ }
+        if (url && logged(log, join(wt, path), 'git', ['fetch', url, sha])) ok = logged(log, wt, 'git', fromLocal);
+      }
+    }
+    if (!ok) ok = logged(log, wt, 'git', plain);
+    if (!ok) return path;
+    const nested = updateSubmodules(log, join(wt, path), local);
+    if (nested) return join(path, nested);
+  }
+  return undefined;
+}
+
 /** One setting from the build cache's CMakeCache.txt */
 function cmakeSetting(buildDir: string, name: string): string | undefined {
   const file = join(buildDir, 'CMakeCache.txt');
@@ -456,16 +495,14 @@ function generatedCheckout(top: string, sha: string, current: Inputs, args: Args
     if (!logged(log, top, 'git', ['worktree', 'add', '--detach', '--force', dir, sha])) fail('git worktree add');
   }
 
-  // Submodules: borrow from the ones already cloned in the working tree where possible,
-  // then let git fetch whatever is still missing
-  const submodules = git(dir, 'ls-files', '--stage').split('\n')
-    .filter(l => l.startsWith('160000')).map(l => l.split('\t')[1]);
-  if (submodules.length) {
-    note(`updating ${submodules.length} submodule(s) …`);
-    for (const s of submodules) {
-      if (existsSync(join(top, s, '.git'))) logged(log, dir, 'git', ['submodule', 'update', '--init', '--reference', join(top, s), '--', s]);
-    }
-    if (!logged(log, dir, 'git', ['submodule', 'update', '--init', '--recursive'])) fail('git submodule update');
+  // Submodules, from the clones the working tree already has wherever possible, so that
+  // nothing has to be fetched (and no credentials are needed)
+  note('updating submodules …');
+  const failed = updateSubmodules(log, dir, top);
+  if (failed) {
+    die(`the submodule ${failed} could not be updated for ${sha.slice(0, 9)}. The end of the log (${log}):\n${tail(log)}\n`
+      + 'If git could not reach or log in to the remote, run the comparison once from a terminal where git works, with --full; '
+      + 'the checkout it makes is reused here.');
   }
 
   // Source trees the build uses that sit inside the repository but outside its history
