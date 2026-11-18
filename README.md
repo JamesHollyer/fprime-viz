@@ -95,6 +95,10 @@ tools/bin/fprime-viz diff --base main path/to/MyProject/MyDeployment
 # Only what the current branch changes, even if main has moved on since it branched
 tools/bin/fprime-viz diff --since main path/to/MyProject/MyDeployment
 
+# When the change adds, removes or moves modules, or the build generates FPP files:
+# check the old revision out in a folder of its own and generate it there
+tools/bin/fprime-viz diff --since main --full path/to/MyProject/MyDeployment
+
 # The same comparison as Markdown, for a pull request
 tools/bin/fprime-viz summary --base main path/to/MyProject/MyDeployment
 
@@ -103,6 +107,18 @@ tools/bin/fprime-viz diff testbed/kestrel/Kestrel testbed/kestrel-next
 ```
 
 `view` and `diff` also accept model files written by `fprime-viz export`.
+
+**Comparing with a git revision** has a quick way and a full way. The quick way applies
+the current build's list of files to the old revision, which needs no second build but
+cannot know what the old revision's build would have listed or generated. When that
+fails, the tool says so, and `--full` does it properly: the revision is checked out
+under `~/.cache/fprime-viz/worktrees` (one checkout per repository, reused), its
+submodules are updated, and `fprime-util generate` is run there with the F Prime tools
+that generated the current build. That takes as long as a generate the first time;
+comparing with the same revision again is quick. If the project needs more than a
+generate before its FPP files exist, pass `--generate-command "<command>"`.
+`fprime-viz clean` removes the kept checkout for the repository you are in, and
+`fprime-viz clean --all` removes them all.
 
 ## Pointing it at a project
 

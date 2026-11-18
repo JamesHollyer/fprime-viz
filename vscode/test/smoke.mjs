@@ -2,7 +2,8 @@
 // to check the parts that do not need the editor's interface: running the bundled tool,
 // building the panel's page, answering its messages and finding source files.
 //
-//   node test/smoke.mjs <deployment folder> [<folder in a git repository with a deployment>]
+//   node test/smoke.mjs <deployment folder> [<folder in a git repository with a deployment>
+//                       [<revision that the quick comparison cannot handle>]]
 //
 // Needs the extension built and packaged once (tools/package-vscode.sh), for out/ and tool/.
 import assert from 'node:assert/strict';
@@ -12,11 +13,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const [deployment, gitDeployment] = process.argv.slice(2);
+const [deployment, gitDeployment, needsFull] = process.argv.slice(2);
 assert.ok(deployment, 'usage: node test/smoke.mjs <deployment folder> [<deployment folder in git>]');
 
-const seen = { errors: [], warnings: [], opened: [], panels: [], picks: [] };
-let nextPick;
+const seen = { errors: [], warnings: [], infos: [], opened: [], panels: [], picks: [] };
+let nextPick, nextChoice;
 const commands = new Map();
 class Position { constructor(line, character) { this.line = line; this.character = character; } }
 class Range { constructor(start, end) { this.start = start; this.end = end; } }
@@ -35,9 +36,10 @@ const vscode = {
   window: {
     activeTextEditor: undefined,
     createOutputChannel: () => ({ appendLine() {}, show() {}, dispose() {} }),
-    withProgress: (_o, task) => task({}, { onCancellationRequested() {} }),
-    showErrorMessage: async m => { seen.errors.push(m); },
+    withProgress: (_o, task) => task({ report() {} }, { onCancellationRequested() {} }),
+    showErrorMessage: async (m, ...buttons) => { seen.errors.push(m); return nextChoice?.(buttons); },
     showWarningMessage: async m => { seen.warnings.push(m); },
+    showInformationMessage: async m => { seen.infos.push(m); },
     showQuickPick: async items => { seen.picks.push(items); return nextPick?.(items); },
     showInputBox: async () => undefined,
     showTextDocument: async (doc, options) => { seen.opened.push({ file: doc.uri.fsPath, line: options.selection.start.line + 1 }); },
@@ -66,7 +68,7 @@ const load = Module._load;
 Module._load = (request, ...rest) => (request === 'vscode' ? vscode : load(request, ...rest));
 const extension = require(join(here, '../out/extension.js'));
 extension.activate({ extensionPath: join(here, '..'), subscriptions: [] });
-assert.deepEqual([...commands.keys()].sort(), ['fprimeViz.compare', 'fprimeViz.refresh', 'fprimeViz.visualize']);
+assert.deepEqual([...commands.keys()].sort(), ['fprimeViz.clean', 'fprimeViz.compare', 'fprimeViz.refresh', 'fprimeViz.visualize']);
 
 // Visualize
 await commands.get('fprimeViz.visualize')(vscode.Uri.file(deployment));
@@ -112,5 +114,27 @@ if (gitDeployment) {
   assert.ok(cmp.posted[0].session.before, 'the older model reaches the page');
   const labels = seen.picks.at(-1).filter(i => i.label).map(i => i.label);
   console.log(`compare: "${cmp.title}"; offered: ${labels.slice(0, 6).join(' | ')}`);
+}
+
+// A revision the quick comparison cannot handle: the offer to generate it, taken up
+if (gitDeployment && needsFull) {
+  seen.errors.length = 0;
+  nextPick = items => items.find(i => i.ref === needsFull);
+  nextChoice = buttons => buttons.find(b => /Generate/.test(b));
+  await commands.get('fprimeViz.compare')(vscode.Uri.file(gitDeployment));
+  nextChoice = undefined;
+  assert.equal(seen.errors.length, 1, `one offer to generate; got: ${seen.errors}`);
+  const full = seen.panels.at(-1);
+  full.receive({ type: 'ready' });
+  assert.ok(full.posted[0].session.before, 'the generated revision reaches the page');
+  assert.match(full.title, new RegExp(needsFull.replace(/[/.]/g, '.')));
+  console.log(`generate that revision: "${full.title}"`);
+
+  // The checkout that was kept can be removed again
+  await commands.get('fprimeViz.clean')();
+  assert.match(seen.infos.at(-1) ?? '', /removed/, `clean reports what it removed; errors: ${seen.errors}`);
+  await commands.get('fprimeViz.clean')();
+  assert.match(seen.infos.at(-1) ?? '', /no generated checkout/);
+  console.log(`clean: "${seen.infos.at(-2)}"`);
 }
 console.log('ok');

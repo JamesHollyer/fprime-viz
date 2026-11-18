@@ -2,7 +2,7 @@
   "name": "fprime-viz",
   "displayName": "F Prime Topology Viewer",
   "description": "Visualize and compare F Prime topologies: logical zoom from groups to ports, and a comparison view against any git revision.",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "publisher": "fprime-viz",
   "license": "Apache-2.0",
   "private": true,
@@ -39,6 +39,11 @@
         "title": "Refresh Topology",
         "category": "F Prime",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "fprimeViz.clean",
+        "title": "Remove Generated Revision Checkouts",
+        "category": "F Prime"
       }
     ],
     "menus": {
@@ -82,6 +87,12 @@
           "default": "",
           "scope": "resource",
           "description": "Which F Prime build cache to read when a project has several (the name after build-fprime-automatic-). Leave empty to prefer native."
+        },
+        "fprimeViz.generateCommand": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Command run in the project folder of an old revision when a comparison has to generate that revision. Leave empty for \"fprime-util generate\". Set it when the project needs more, for example \"fprime-util generate && fprime-util build\"."
         }
       }
     }

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // fprime-viz: export topology models, open the viewer, and summarise changes.
 
-import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { release, tmpdir } from 'node:os';
+import { homedir, release, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -34,9 +35,14 @@ Usage:
   fprime-viz diff --since <branch> [deployment-dir] [--groups file]
       compare against the point where the current branch left <branch>: what this
       branch changes, whatever has happened on <branch> since
+      Add --full when the quick comparison fails or the build generates FPP files:
+      the revision is checked out in a folder of its own and "fprime-util generate"
+      is run there. Slow the first time; the folder is kept and reused.
   fprime-viz summary <before> <after>             Markdown summary of the changes
   fprime-viz summary --base <git-ref> | --since <branch> [deployment-dir]
   fprime-viz export <deployment-dir> [-o out-dir] write the model JSON
+  fprime-viz clean [dir] | clean --all            remove the checkout that --full keeps
+      for the repository holding <dir> (default: here), or for every repository
 
 A deployment directory is any directory inside an F Prime project that has been
 generated (fprime-util generate): the deployment's own directory, or the project root.
@@ -49,6 +55,9 @@ Options:
   --fprime <dir>       F Prime checkout; only needed for a directory with no build cache
                        (default: $FPRIME_ROOT, or upstream/fprime next to this tool)
   --groups <file>      groups file (YAML); defaults to <Deployment>.viz.yaml in the project
+  --full               with --base or --since: generate the old revision (see above)
+  --generate-command <cmd>  command that --full runs in the old revision's project
+                       folder, in place of "fprime-util generate"
   --port <n>           port for the viewer (default 4470)
   --no-open            do not open a browser
 `;
@@ -60,7 +69,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const positional: string[] = [], flags = new Map<string, string | true>();
-  const valued = new Set(['--groups', '--port', '--fprime', '--base', '--since', '--build', '--deployment', '-o']);
+  const valued = new Set(['--groups', '--port', '--fprime', '--base', '--since', '--build', '--deployment', '--generate-command', '-o']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (valued.has(a)) flags.set(a, argv[++i] ?? '');
@@ -70,9 +79,12 @@ function parseArgs(argv: string[]): Args {
   return { positional, flags };
 }
 
-function die(message: string): never {
+/** Exit code when the quick comparison with a revision fails and --full would help */
+const NEEDS_FULL = 3;
+
+function die(message: string, code = 1): never {
   console.error(`fprime-viz: ${message}`);
-  process.exit(1);
+  process.exit(code);
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +342,7 @@ function inputsAtRevision(project: string, ref: string, current: Inputs): { inpu
 }
 
 function loadModelAtRevision(project: string, ref: string, current: Inputs, args: Args, rootsOut?: string[]): Model {
+  if (args.flags.has('--full')) return loadModelByGenerating(project, ref, current, args, rootsOut);
   const what = `${project} at ${ref}`;
   const { inputs, restored } = inputsAtRevision(project, ref, current);
   rootsOut?.push(...inputs.roots);
@@ -346,8 +359,176 @@ function loadModelAtRevision(project: string, ref: string, current: Inputs, args
   }
   if ('error' in result) {
     die(`could not analyse ${what}:\n${result.error}\n`
-      + `The file list for ${ref} is derived from the current build cache. If modules were added, removed or moved since ${ref}, `
-      + `check that revision out in a second working tree, run "fprime-util generate" there, and compare the two directories.`);
+      + `The file list for ${ref} is derived from the current build cache, which goes wrong when modules or generated files `
+      + `were added, removed or moved since ${ref}.\n`
+      + 'Run the comparison again with --full: the revision is then checked out in a folder of its own and '
+      + '"fprime-util generate" is run there (slow the first time).', NEEDS_FULL);
+  }
+  if (!result.models.length) die(`${what} has no deployment topology`);
+  return chooseModel(result.models, what, args);
+}
+
+// ---------------------------------------------------------------------------
+// A revision generated in a checkout of its own (--full)
+// ---------------------------------------------------------------------------
+
+const BUILD_PREFIX = 'build-fprime-automatic-';
+
+/** Runs a command, adding its output to a log file; returns whether it succeeded */
+function logged(log: string, cwd: string, command: string, argv: string[], env?: NodeJS.ProcessEnv): boolean {
+  writeFileSync(log, `\n$ ${[command, ...argv].join(' ')}   (in ${cwd})\n`, { flag: 'a' });
+  const done = spawnSync(command, argv, { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 });
+  writeFileSync(log, `${done.stdout ?? ''}${done.stderr ?? ''}${done.error ? `${done.error.message}\n` : ''}`, { flag: 'a' });
+  return done.status === 0;
+}
+
+function tail(file: string, count = 25): string {
+  return readFileSync(file, 'utf8').trimEnd().split('\n').slice(-count).join('\n');
+}
+
+/** Where the checkouts made for --full are kept */
+function checkoutCache(): string {
+  return join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'fprime-viz', 'worktrees');
+}
+
+/** The one checkout kept for the repository at `top` */
+function checkoutFor(top: string): string {
+  return join(checkoutCache(), `${basename(top)}-${createHash('sha1').update(top).digest('hex').slice(0, 8)}`);
+}
+
+/** Removes a checkout made for --full, and git's record of it; returns whether there was one */
+function removeCheckout(dir: string): boolean {
+  if (dirname(dir) !== checkoutCache()) return false;
+  const had = existsSync(dir);
+  if (had) {
+    try {
+      // The repository the checkout belongs to keeps a record of it: remove it through git
+      const common = git(dir, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim();
+      execFileSync('git', [`--git-dir=${common}`, 'worktree', 'remove', '--force', '--force', dir], { stdio: 'ignore' });
+    } catch { /* not a usable checkout any more: delete the folder */ }
+    rmSync(dir, { recursive: true, force: true });
+  }
+  rmSync(`${dir}.json`, { force: true });
+  rmSync(`${dir}.log`, { force: true });
+  return had;
+}
+
+/** One setting from the build cache's CMakeCache.txt */
+function cmakeSetting(buildDir: string, name: string): string | undefined {
+  const file = join(buildDir, 'CMakeCache.txt');
+  if (!existsSync(file)) return undefined;
+  return new RegExp(`^${name}:[A-Z]+=(.+)$`, 'm').exec(readFileSync(file, 'utf8'))?.[1].trim();
+}
+
+/**
+ * A checkout of the repository at `sha`, generated the way the current build cache was.
+ * One checkout per repository is kept under the user's cache directory and reused: it
+ * is moved to the revision asked for, and generated again only when that changes.
+ * Returns the checkout's directory.
+ */
+function generatedCheckout(top: string, sha: string, current: Inputs, args: Args): string {
+  const cache = checkoutCache();
+  const dir = checkoutFor(top);
+  const marker = `${dir}.json`, log = `${dir}.log`;
+  const buildName = basename(current.buildDir!);
+  const projectRel = relative(top, current.projectRoot);
+  const override = args.flags.get('--generate-command') as string | undefined;
+  const state = JSON.stringify({ sha, build: buildName, command: override ?? '' });
+  if (existsSync(marker) && readFileSync(marker, 'utf8') === state && existsSync(join(dir, projectRel, buildName))) {
+    note(`using the checkout of ${sha.slice(0, 9)} generated earlier (${dir})`);
+    return dir;
+  }
+
+  mkdirSync(cache, { recursive: true });
+  rmSync(marker, { force: true });
+  writeFileSync(log, `fprime-viz: generating ${sha} of ${top}\n`);
+  const fail = (step: string): never => die(`${step} failed for ${sha.slice(0, 9)}. The end of the log (${log}):\n${tail(log)}`);
+
+  note(`checking out ${sha.slice(0, 9)} into ${dir} …`);
+  if (existsSync(join(dir, '.git'))) {
+    // Reuse the checkout, without anything the last revision generated or built
+    if (!logged(log, dir, 'git', ['checkout', '--detach', '--force', sha])) fail('git checkout');
+    logged(log, dir, 'git', ['clean', '-ffdxq']);
+    logged(log, dir, 'git', ['submodule', 'foreach', '--recursive', 'git clean -ffdxq']);
+  } else {
+    rmSync(dir, { recursive: true, force: true });
+    logged(log, top, 'git', ['worktree', 'prune']);
+    if (!logged(log, top, 'git', ['worktree', 'add', '--detach', '--force', dir, sha])) fail('git worktree add');
+  }
+
+  // Submodules: borrow from the ones already cloned in the working tree where possible,
+  // then let git fetch whatever is still missing
+  const submodules = git(dir, 'ls-files', '--stage').split('\n')
+    .filter(l => l.startsWith('160000')).map(l => l.split('\t')[1]);
+  if (submodules.length) {
+    note(`updating ${submodules.length} submodule(s) …`);
+    for (const s of submodules) {
+      if (existsSync(join(top, s, '.git'))) logged(log, dir, 'git', ['submodule', 'update', '--init', '--reference', join(top, s), '--', s]);
+    }
+    if (!logged(log, dir, 'git', ['submodule', 'update', '--init', '--recursive'])) fail('git submodule update');
+  }
+
+  // Source trees the build uses that sit inside the repository but outside its history
+  // (a framework or library checkout that git ignores): the same ones serve the old revision
+  for (const root of current.roots) {
+    const rel = relative(top, root);
+    if (!rel || rel.startsWith('..') || isAbsolutePath(rel) || existsSync(join(dir, rel))) continue;
+    if (git(top, 'ls-files', '--', rel).trim()) continue;
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    symlinkSync(root, join(dir, rel));
+  }
+
+  const where = join(dir, projectRel);
+  if (!existsSync(where)) die(`${projectRel || 'the project'} does not exist at ${sha.slice(0, 9)}, so it cannot be generated`);
+  // The F Prime tools that generated the current build cache, found through it
+  const fputil = cmakeSetting(current.buildDir!, 'FPUTIL');
+  const toolDirs = ['FPUTIL', 'FPP_DEPEND', 'FPP_LOCATE_DEFS', 'PYTHON']
+    .map(n => cmakeSetting(current.buildDir!, n)).filter((f): f is string => !!f && existsSync(f)).map(f => dirname(f));
+  const env = { ...process.env, PATH: [...new Set(toolDirs), process.env.PATH ?? ''].join(':') };
+  const platform = buildName.slice(BUILD_PREFIX.length);
+  const ut = platform.endsWith('-ut');
+  const name = ut ? platform.slice(0, -3) : platform;
+  note(`running ${override ?? 'fprime-util generate'} there (this takes as long as a generate) …`);
+  const ok = override
+    ? logged(log, where, 'sh', ['-c', override], env)
+    : logged(log, where, fputil && existsSync(fputil) ? fputil : 'fprime-util',
+      ['generate', ...(ut ? ['--ut'] : []), ...(name && name !== 'native' && name !== 'default' ? [name] : [])], env);
+  if (!ok) fail(override ?? 'fprime-util generate');
+  writeFileSync(marker, state);
+  return dir;
+}
+
+function isAbsolutePath(p: string): boolean {
+  return resolve(p) === p;
+}
+
+/** The project at a revision, from a checkout of that revision generated for the purpose */
+function loadModelByGenerating(project: string, ref: string, current: Inputs, args: Args, rootsOut?: string[]): Model {
+  let top: string, sha: string;
+  try {
+    top = realpathSync(git(project, 'rev-parse', '--show-toplevel').trim());
+    sha = git(top, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`).trim();
+  } catch {
+    die(`${project} is not in a git repository that has a revision named "${ref}"`);
+  }
+  const checkout = generatedCheckout(top, sha, current, args);
+  const target = join(checkout, relative(top, realpathSync(resolve(project))));
+  const what = `${project} at ${ref}`;
+  if (!existsSync(target)) die(`${what}: the folder does not exist at that revision`);
+  let found: ReturnType<typeof discover>;
+  try {
+    found = discover(target, basename(current.buildDir!).slice(BUILD_PREFIX.length));
+  } catch (e) {
+    die(`${what}: ${(e as Error).message}`);
+  }
+  if (!found) die(`${what}: no build cache was generated in ${checkout}`);
+  for (const n of found.notes) note(`${ref}: ${n}`);
+  const inputs: Inputs = { files: found.files, roots: found.roots, projectRoot: found.projectRoot, buildDir: found.buildDir, copies: found.copies };
+  rootsOut?.push(...inputs.roots);
+  const result = runExporter(inputs, mkdtempSync(join(tmpdir(), 'fprime-viz-')));
+  if ('error' in result) {
+    die(`could not analyse ${what}, generated in ${checkout}:\n${result.error}\n`
+      + 'If files are missing that the build makes after generating, pass --generate-command with a command that also builds them.');
   }
   if (!result.models.length) die(`${what} has no deployment topology`);
   return chooseModel(result.models, what, args);
@@ -512,6 +693,30 @@ function main(): void {
         sidecar: loadSidecar(args, after, project, inputs),
         roots: inputs.roots, baseRoots: baseRoots.length ? baseRoots : undefined, projectRoot: inputs.projectRoot,
       });
+      break;
+    }
+    case 'clean': {
+      let dirs: string[];
+      if (args.flags.has('--all')) {
+        const cache = checkoutCache();
+        dirs = existsSync(cache)
+          ? readdirSync(cache).map(n => join(cache, n)).filter(d => statSync(d).isDirectory())
+          : [];
+      } else {
+        let top: string;
+        try {
+          top = realpathSync(git(resolve(a ?? '.'), 'rev-parse', '--show-toplevel').trim());
+        } catch {
+          die(`${resolve(a ?? '.')} is not in a git repository; use "fprime-viz clean --all" to remove every kept checkout`);
+        }
+        dirs = [checkoutFor(top)];
+      }
+      const removed = dirs.filter(removeCheckout);
+      // Records of checkouts whose folders are gone
+      if (!args.flags.has('--all')) { try { git(resolve(a ?? '.'), 'worktree', 'prune'); } catch { /* nothing to prune */ } }
+      note(removed.length
+        ? `removed ${removed.length === 1 ? removed[0] : `${removed.length} checkouts from ${checkoutCache()}`}`
+        : 'there is no generated checkout to remove');
       break;
     }
     case 'export': {

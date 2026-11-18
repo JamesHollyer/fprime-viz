@@ -10,7 +10,13 @@ The project must have been generated (`fprime-util generate`).
 - **Visualize Topology**: right-click a deployment folder in the Explorer, or run
   *F Prime: Visualize Topology* from the Command Palette.
 - **Compare Topology with Git Revision…**: the same places; pick a branch, tag or commit
-  to compare the working tree against.
+  to compare the working tree against. When the quick comparison cannot handle the
+  change (modules or generated files added, removed or moved), it offers **Generate That
+  Revision**: the revision is checked out in a folder of its own and
+  `fprime-util generate` is run there. That is slow the first time and quick afterwards.
+  `fprimeViz.generateCommand` sets the command when a project needs more than a generate.
+  The checkout is kept for next time; *F Prime: Remove Generated Revision Checkouts*
+  deletes it.
 - **Open source**: in the details panel, click a location or a *source* link. Ctrl-click
   (Cmd-click on macOS) a component, group or connection in the diagram to jump straight
   to where it is declared.

@@ -30,9 +30,13 @@ interface Request {
   /** How the revision is shown to the user */
   baseLabel?: string;
   deployment?: string;
+  /** Compare against a checkout of the revision generated for the purpose */
+  full?: boolean;
 }
 
 const PANEL = 'fprimeViz.topology';
+/** The tool's exit code when comparing with a revision needs that revision generated */
+const NEEDS_FULL = 3;
 let log: vscode.OutputChannel;
 let toolDir = '';
 const panels = new Set<TopologyPanel>();
@@ -49,6 +53,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('fprimeViz.visualize', (uri?: vscode.Uri) => open(uri, false)),
     vscode.commands.registerCommand('fprimeViz.compare', (uri?: vscode.Uri) => open(uri, true)),
     vscode.commands.registerCommand('fprimeViz.refresh', () => [...panels].find(p => p.active)?.reload()),
+    vscode.commands.registerCommand('fprimeViz.clean', clean),
   );
 }
 
@@ -76,6 +81,14 @@ async function open(uri: vscode.Uri | undefined, compare: boolean): Promise<void
   } catch (e) {
     void vscode.window.showErrorMessage(`F Prime topology: ${(e as Error).message}`);
   }
+}
+
+/** Removes the checkouts kept from comparisons that had to generate an old revision */
+async function clean(): Promise<void> {
+  const result = await runTool(['clean', '--all'], os.homedir(), 'Removing generated checkouts…');
+  const said = result.stderr.replace(/^fprime-viz: /gm, '').trim();
+  if (result.code === 0) void vscode.window.showInformationMessage(`F Prime topology: ${said || 'done'}`);
+  else void vscode.window.showErrorMessage(`F Prime topology: ${said || 'the checkouts could not be removed'}`);
 }
 
 /** The folder to visualize: the one clicked, else the open file's, else the workspace's */
@@ -170,11 +183,17 @@ function runTool(args: string[], cwd: string, title: string): Promise<ToolResult
   if (javaHome) env.FPP_JAVA_HOME = javaHome.replace(/^~(?=$|\/)/, os.homedir());
   return Promise.resolve(vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title, cancellable: true },
-    (_progress, token) => new Promise<ToolResult>(resolve => {
+    (progress, token) => new Promise<ToolResult>(resolve => {
       // VS Code's own runtime runs the tool, so no separate Node installation is needed
       const child = spawn(process.execPath, [path.join(toolDir, 'lib', 'cli.mjs'), ...args], { cwd, env });
       let stderr = '', cancelled = false;
-      child.stderr.on('data', d => { stderr += String(d); });
+      child.stderr.on('data', d => {
+        stderr += String(d);
+        // The tool says what it is doing during the slow steps: show the latest
+        const steps = String(d).split('\n').map(l => /^fprime-viz: (.+ …)$/.exec(l.trim())?.[1]).filter(Boolean);
+        // Without the long folder names
+        if (steps.length) progress.report({ message: steps[steps.length - 1]!.replace(/ (into|in) \/\S+/g, '') });
+      });
       child.stdout.resume();
       token.onCancellationRequested(() => { cancelled = true; child.kill(); });
       child.on('error', e => resolve({ code: 1, stderr: `${stderr}${e.message}`, cancelled }));
@@ -206,11 +225,30 @@ async function loadSession(request: Request): Promise<Session | undefined> {
   if (request.deployment) args.push('--deployment', request.deployment);
   const platform = vscode.workspace.getConfiguration('fprimeViz', vscode.Uri.file(request.folder)).get<string>('buildPlatform')?.trim();
   if (platform) args.push('--build', platform);
+  if (request.full) {
+    args.push('--full');
+    const generate = vscode.workspace.getConfiguration('fprimeViz', vscode.Uri.file(request.folder)).get<string>('generateCommand')?.trim();
+    if (generate) args.push('--generate-command', generate);
+  }
 
   const title = request.base ? 'Comparing the F Prime topology…' : 'Reading the F Prime topology…';
   const result = await runTool(args, request.folder, title);
   if (result.stderr.trim()) log.appendLine(`[${new Date().toLocaleTimeString()}] ${request.folder}\n${result.stderr.trim()}\n`);
   if (result.cancelled) return undefined;
+  if (result.code === NEEDS_FULL && request.base && !request.full) {
+    // The quick way (the current build's file list applied to the old revision) failed
+    const rebuild = 'Generate That Revision';
+    const choice = await vscode.window.showErrorMessage(
+      `The quick comparison with ${request.baseLabel ?? request.base} did not work, which happens when the change adds, removes or moves modules or generated files. `
+      + 'The revision can be checked out in a folder of its own and generated there. That takes as long as "fprime-util generate"; later comparisons with the same revision are quick.',
+      rebuild, 'Show Log');
+    if (choice === rebuild) {
+      request.full = true;
+      return loadSession(request);
+    }
+    if (choice) log.show();
+    return undefined;
+  }
   if (result.code !== 0 || !fs.existsSync(out)) {
     const choice = await vscode.window.showErrorMessage(explain(result.stderr), 'Show Log');
     if (choice) log.show();
