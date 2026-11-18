@@ -110,6 +110,19 @@ describe('build cache discovery', () => {
     expect(discover(join(dir, 'Dep'))!.notes.join(' ')).toMatch(/1 FPP file\(s\) are not part of the build.*new\.fpp/);
   });
 
+  it('uses one copy of a generated file that is also in the nested information build', () => {
+    const dir = project('gamma');
+    const build = join(dir, 'build-fprime-automatic-native');
+    const main = write(join(build, 'Dep/Top/generated.fpp'), 'generated');
+    const nested = write(join(build, 'sub-build-info-cache/Dep/Top/generated.fpp'), 'generated');
+    const top = [join(dir, 'Dep/Top/instances.fpp'), join(dir, 'Dep/Top/topology.fpp')];
+    write(join(build, 'Dep/Top/fpp-source-list'), [...top, main].join(';'));
+    write(join(build, 'Dep/Top/fpp-import-list'), nested);
+    write(join(build, 'sub-build-info-cache/Dep/Top/fpp-source-list'), [...top, nested].join(';'));
+    const found = discover(join(dir, 'Dep'))!;
+    expect(found.files.filter(f => f.endsWith('generated.fpp'))).toEqual([main]);
+  });
+
   it('chooses between build caches for several platforms', () => {
     const dir = project('epsilon', { platform: 'native' });
     project('epsilon', { platform: 'arm-linux' });

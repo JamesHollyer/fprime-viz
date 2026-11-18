@@ -148,10 +148,19 @@ export function discover(path: string, wanted?: string): Discovery | undefined {
   const uniqueDirs = [...new Set(sourceDirs)];
 
   // Modules in scope: those with an FPP file under the path the user gave
+  // F Prime configures the project a second time in a nested build (sub-build-info-cache)
+  // to gather information. FPP files a project generates into the build cache then exist
+  // twice, and the lists can name either copy: use the main build's copy for both.
+  const mainCopy = (f: string): string => {
+    const rel = relative(buildDir, f).split(sep);
+    if (rel.length < 2 || !rel[0].startsWith('sub-build-')) return f;
+    const main = join(buildDir, ...rel.slice(1));
+    return existsSync(main) ? main : f;
+  };
   const modules = moduleDirs(buildDir).map(dir => ({
     dir,
-    sources: fileList(join(dir, 'fpp-source-list')),
-    imports: fileList(join(dir, 'fpp-import-list')),
+    sources: fileList(join(dir, 'fpp-source-list')).map(mainCopy),
+    imports: fileList(join(dir, 'fpp-import-list')).map(mainCopy),
   }));
   const inScope = modules.filter(m => m.sources.some(f => under(f, target)));
   if (!inScope.length) {
