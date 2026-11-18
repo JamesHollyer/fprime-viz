@@ -169,6 +169,7 @@ uses. It warns on a mismatch and prints the command to rebuild it:
 | Drag | Pan |
 | Click | Select a component, group or connection and show its details |
 | Double-click a group | Open or close it, and keep it that way |
+| Shift-click | Add a component or group to the selection, or take it out |
 | `/` | Search for a component or group |
 | `F` | Fit everything in view |
 | `Esc` | Clear the selection |
@@ -178,6 +179,15 @@ When groups are nested (a subtopology that contains other subtopologies), **Grou
 becomes **Groups 1 · 2 · 3**: each step opens one more level of nested groups without
 showing any components. Components that an open group holds directly are drawn as one
 **Other components** box; double-click it to see them.
+
+A **custom view** shows only the components you choose, for looking at one piece of
+functionality without the rest. Tick components, groups or subtopologies in the **View**
+tab, or select one or more in the diagram and choose **Show only this** (or **these**)
+in the details panel. **Add neighbours** brings in whatever the chosen components are
+connected to on the visible layers. A dashed mark such as `⇢4` on a component, group or
+port counts its connections to components left out of the view; select it to see them
+and click one to add it. **Show everything** in the header leaves the custom view.
+`?view=Gnc,Eps.pdu` in the address opens the viewer on a custom view.
 
 **Inputs left, outputs right** fixes every port to the conventional side. With it off
 (the default), a port sits on the side its connections come from, which keeps lines

@@ -18,6 +18,8 @@ export interface ViewState {
   changesOnly: boolean;
   /** Open groups whose own components are drawn as one "Other components" box */
   bundled?: Set<string>;
+  /** A custom view: only these instances are drawn. Undefined shows everything. */
+  only?: Set<string>;
 }
 
 export interface Badge {
@@ -36,6 +38,8 @@ export interface VPort {
   /** Offset of the port row from the top of the node */
   y: number;
   port: UPort;
+  /** Connections of this port whose other end is left out by a custom view */
+  outside: number;
 }
 
 export interface VNode {
@@ -57,6 +61,8 @@ export interface VNode {
   width: number;
   height: number;
   depth: number;
+  /** Connections to instances left out by a custom view (open groups: always 0) */
+  outside: number;
 }
 
 export interface VEnd {
@@ -82,6 +88,8 @@ export interface VGraph {
   edges: VEdge[];
   /** Node that represents each instance on screen */
   repOf: Map<string, VNode>;
+  /** With a custom view: the connections that leave it, by the node drawn for the end inside */
+  outside: Map<string, UConnection[]>;
 }
 
 export type Measure = (text: string, fontSize: number, bold?: boolean) => number;
@@ -115,13 +123,19 @@ export function portDetail(p: UPort): string {
   return [kind, p.type ?? ''].filter(Boolean).join(' ');
 }
 
+/** Marker for connections that leave a custom view */
+export function outsideText(count: number): string {
+  return `\u21e2${count}`;
+}
+
 /** Sizes a node with ports and assigns each port its row, from the ports' edges */
 export function arrangePorts(node: VNode, measure: Measure = approxMeasure): void {
   const i = node.instance!;
   const titleWidth = Math.max(measure(i.short, 13, true), measure(shortName(i.component), 10.5)) + 40;
   const text = (p: VPort) => {
     const detail = node.level >= 3 ? portDetail(p.port) : '';
-    return measure(portText(p.port), 11) + (detail ? measure(detail, 9.5) + 8 : 0);
+    return measure(portText(p.port), 11) + (detail ? measure(detail, 9.5) + 8 : 0)
+      + (p.outside ? measure(outsideText(p.outside), 9.5) + 6 : 0);
   };
   const left = node.ports.filter(p => p.edge === 'left');
   const right = node.ports.filter(p => p.edge === 'right');
@@ -146,8 +160,9 @@ export function buildView(u: Unified, tree: GroupTree, state: ViewState, measure
       for (const n of c.instances) interesting.add(n);
     }
   }
+  const inView = (name: string) => !state.only || state.only.has(name);
   const instanceVisible = (i: UInstance) =>
-    onSide(i.status, state.side) && (!state.changesOnly || interesting.has(i.name));
+    onSide(i.status, state.side) && (!state.changesOnly || interesting.has(i.name)) && inView(i.name);
   const visibleConnections = u.connections.filter(c =>
     !state.hiddenLayers.has(c.layer) && onSide(c.status, state.side)
     && instanceVisible(instances.get(c.from.instance)!) && instanceVisible(instances.get(c.to.instance)!));
@@ -156,6 +171,22 @@ export function buildView(u: Unified, tree: GroupTree, state: ViewState, measure
   for (const c of visibleConnections) {
     connectedPorts.add(`${c.from.instance}::${c.from.port}`);
     connectedPorts.add(`${c.to.instance}::${c.to.port}`);
+  }
+
+  // Connections that leave a custom view: one end is drawn, the other was not chosen
+  const leaving: { c: UConnection; inside: string; port: string }[] = [];
+  const outsidePorts = new Map<string, number>();
+  if (state.only) {
+    for (const c of u.connections) {
+      if (state.hiddenLayers.has(c.layer) || !onSide(c.status, state.side)) continue;
+      const from = instanceVisible(instances.get(c.from.instance)!), to = instanceVisible(instances.get(c.to.instance)!);
+      if (from === to || !inView(c.from.instance) === !inView(c.to.instance)) continue;
+      const end = from ? c.from : c.to;
+      const port = `${end.instance}::${end.port}`;
+      leaving.push({ c, inside: end.instance, port });
+      connectedPorts.add(port);
+      outsidePorts.set(port, (outsidePorts.get(port) ?? 0) + 1);
+    }
   }
 
   // -- Nodes
@@ -175,7 +206,7 @@ export function buildView(u: Unified, tree: GroupTree, state: ViewState, measure
     const node: VNode = {
       id: i.name, kind: 'instance', label: i.short, sublabel: type, parent, children: [],
       instance: i, level, collapsed: false, ports: [], status: i.status, badge: { added: 0, removed: 0, changed: 0 },
-      width: 0, height: SIZES.instanceHeight, depth: parent.depth + 1,
+      width: 0, height: SIZES.instanceHeight, depth: parent.depth + 1, outside: 0,
     };
     const titleWidth = Math.max(measure(i.short, 13, true), measure(type, 10.5)) + 40;
     if (level >= 2) {
@@ -184,7 +215,7 @@ export function buildView(u: Unified, tree: GroupTree, state: ViewState, measure
         && (connectedPorts.has(`${i.name}::${p.name}`) || p.status !== 'same'));
       node.ports = shown.map(p => {
         const side = p.direction === 'output' ? 'out' as const : 'in' as const;
-        return { id: `${i.name}::${p.name}`, name: p.name, side, edge: side === 'in' ? 'left' as const : 'right' as const, y: 0, port: p };
+        return { id: `${i.name}::${p.name}`, name: p.name, side, edge: side === 'in' ? 'left' as const : 'right' as const, y: 0, port: p, outside: outsidePorts.get(`${i.name}::${p.name}`) ?? 0 };
       });
       arrangePorts(node, measure);
     } else {
@@ -204,7 +235,7 @@ export function buildView(u: Unified, tree: GroupTree, state: ViewState, measure
       sublabel: `${members.length} component${members.length === 1 ? '' : 's'}`,
       parent, children: [], group: g, level, collapsed: level === 0, ports: [],
       status: g.status, badge: badgeOf(members),
-      width: 0, height: SIZES.groupHeight, depth: parent ? parent.depth + 1 : 0,
+      width: 0, height: SIZES.groupHeight, depth: parent ? parent.depth + 1 : 0, outside: 0,
     };
     nodes.set(node.id, node);
     if (node.collapsed) {
@@ -223,7 +254,7 @@ export function buildView(u: Unified, tree: GroupTree, state: ViewState, measure
           parent: node, children: [], group: g.rest, level: 0, collapsed: true, ports: [],
           status: 'same', badge: badgeOf(own),
           width: 0,
-          height: SIZES.groupHeight, depth: node.depth + 1,
+          height: SIZES.groupHeight, depth: node.depth + 1, outside: 0,
         };
         // Leave room for the change badges, which sit at the right of the label
         const chips = [rest.badge.added && `+${rest.badge.added}`, rest.badge.removed && `-${rest.badge.removed}`, rest.badge.changed && `~${rest.badge.changed}`]
@@ -245,6 +276,14 @@ export function buildView(u: Unified, tree: GroupTree, state: ViewState, measure
     if (c.status === 'same' || c.quiet) continue;
     const a = repOf.get(c.from.instance), b = repOf.get(c.to.instance);
     if (a && a === b && a.kind === 'group') a.badge.changed++;
+  }
+
+  const outside = new Map<string, UConnection[]>();
+  for (const { c, inside } of leaving) {
+    const rep = repOf.get(inside);
+    if (!rep) continue;
+    rep.outside++;
+    outside.set(rep.id, [...(outside.get(rep.id) ?? []), c]);
   }
 
   // -- Edges
@@ -284,5 +323,5 @@ export function buildView(u: Unified, tree: GroupTree, state: ViewState, measure
     }
   }
 
-  return { root, nodes, edges: [...edges.values()], repOf };
+  return { root, nodes, edges: [...edges.values()], repOf, outside };
 }

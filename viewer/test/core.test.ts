@@ -151,6 +151,46 @@ describe('view', () => {
   });
 });
 
+describe('custom view', () => {
+  const u = unify(base);
+  const tree = buildGroups(u);
+  const infrastructure = u.layers.filter(l => l.kind !== 'graph').map(l => l.name);
+  const all = new Map([...tree.byId.values()].map(g => [g.id, 2 as Level]));
+  const full = buildView(u, tree, { ...state([], infrastructure), levels: all });
+  // A component with several peers, and one of those peers
+  const busy = [...full.nodes.values()].filter(n => n.kind === 'instance')
+    .map(n => ({ n, peers: new Set(full.edges.filter(e => e.from.node === n.id || e.to.node === n.id).map(e => e.from.node === n.id ? e.to.node : e.from.node)) }))
+    .sort((a, b) => b.peers.size - a.peers.size)[0];
+  const peer = [...busy.peers][0];
+  const only = new Set([busy.n.id, peer]);
+  const v = buildView(u, tree, { ...state([], infrastructure), levels: all, only });
+
+  it('draws only the chosen components and the groups that hold them', () => {
+    expect([...v.nodes.values()].filter(n => n.kind === 'instance').map(n => n.id).sort()).toEqual([...only].sort());
+    for (const n of v.nodes.values()) if (n.kind === 'group' && n !== v.root) expect(n.children.length).toBeGreaterThan(0);
+    for (const e of v.edges) expect(only.has(e.from.node) && only.has(e.to.node)).toBe(true);
+  });
+
+  it('counts the connections that leave the view, and keeps their ports', () => {
+    const between = (c: { from: { instance: string }; to: { instance: string } }) => only.has(c.from.instance) && only.has(c.to.instance);
+    const shown = u.connections.filter(c => !infrastructure.includes(c.layer));
+    const touching = shown.filter(c => only.has(c.from.instance) || only.has(c.to.instance));
+    const leaving = touching.filter(c => !between(c));
+    expect(leaving.length).toBeGreaterThan(0);
+    expect([...v.outside.values()].flat()).toHaveLength(leaving.length);
+    const node = v.nodes.get(busy.n.id)!;
+    expect(node.outside).toBe(leaving.filter(c => c.from.instance === busy.n.id || c.to.instance === busy.n.id).length);
+    expect(node.ports.reduce((n, p) => n + p.outside, 0)).toBe(node.outside);
+    expect(node.ports.map(p => p.name).sort()).toEqual(full.nodes.get(busy.n.id)!.ports.map(p => p.name).sort());
+  });
+
+  it('rolls them up into a collapsed group', () => {
+    const closed = buildView(u, tree, { ...state([], infrastructure), only });
+    expect([...closed.nodes.values()].reduce((n, x) => n + x.outside, 0)).toBe([...v.outside.values()].flat().length);
+    expect(buildView(u, tree, state([], infrastructure)).outside.size).toBe(0);
+  });
+});
+
 describe('comparison view', () => {
   const u = unify(next, base);
   const tree = buildGroups(u);

@@ -2,7 +2,7 @@
 
 import type { Box, Layout, Point } from './core/layout.ts';
 import type { VEdge, VGraph, VNode } from './core/view.ts';
-import { portDetail, SIZES } from './core/view.ts';
+import { outsideText, portDetail, SIZES } from './core/view.ts';
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -15,11 +15,15 @@ export interface Transform {
 export type Selection =
   | { kind: 'node'; id: string }
   | { kind: 'edge'; id: string }
+  /** Several components or groups, picked with Shift-click */
+  | { kind: 'nodes'; ids: string[] }
   | undefined;
 
 export interface DiagramEvents {
   onSelect(sel: Selection): void;
   onOpen(nodeId: string): void;
+  /** Shift-click on a component or group: add it to the selection, or take it out */
+  onPick?(nodeId: string): void;
   /** Ctrl- or Cmd-click: show where the thing is declared */
   onSource?(sel: Selection): void;
   /** Fired when a zoom or pan gesture settles */
@@ -205,7 +209,7 @@ export class Diagram {
       seen.add(n.id);
       const box = layout.boxes.get(n.id)!;
       const open = n.kind === 'group' && !n.collapsed;
-      const signature = `${n.kind}|${n.collapsed}|${n.level}|${box.w}|${box.h}|${n.status}|${n.label}|${n.sublabel}|${n.ports.map(p => p.name + p.edge[0]).join(',')}|${JSON.stringify(n.badge)}`;
+      const signature = `${n.kind}|${n.collapsed}|${n.level}|${box.w}|${box.h}|${n.status}|${n.label}|${n.sublabel}|${n.ports.map(p => p.name + p.edge[0]).join(',')}|${JSON.stringify(n.badge)}|${n.outside}|${n.ports.map(p => p.outside).join(',')}`;
       let g = this.nodeEls.get(n.id);
       const layer = open ? this.groupLayer : this.nodeLayer;
       if (!g || g.dataset.signature !== signature || g.parentNode !== layer) {
@@ -296,13 +300,33 @@ export class Diagram {
           const detail = el('tspan', { dx: 6 }, 'port-detail');
           detail.textContent = n.level >= 3 ? portDetail(p.port) : '';
           if (left) label.append(name, detail); else { detail.setAttribute('dx', '0'); name.setAttribute('dx', '6'); label.append(detail, name); }
+          if (p.outside) {
+            // Connections that leave a custom view: marked at the inner end of the label
+            const mark = el('tspan', { dx: 6 }, 'port-outside');
+            mark.textContent = outsideText(p.outside);
+            if (left) label.append(mark);
+            else { mark.setAttribute('dx', '0'); if (detail.textContent) detail.setAttribute('dx', '6'); label.prepend(mark); }
+          }
           row.append(label);
           const tipEl = el('title');
-          tipEl.textContent = [`${p.name}: ${portDetail(p.port)}`, p.port.annotation, ...p.port.changes].filter(Boolean).join('\n');
+          tipEl.textContent = [`${p.name}: ${portDetail(p.port)}`, p.port.annotation, ...p.port.changes,
+            p.outside ? `${p.outside} connection${p.outside === 1 ? '' : 's'} to components outside this view` : ''].filter(Boolean).join('\n');
           row.append(tipEl);
           g.append(row);
         }
       }
+    }
+    if (n.outside && !(n.kind === 'group' && !n.collapsed)) {
+      // A pill on the top edge: connections that leave a custom view
+      const label = outsideText(n.outside);
+      const w = label.length * 6.6 + 12;
+      const pill = el('g', {}, 'outside');
+      pill.append(el('rect', { x: box.w - w - 8, y: -9, width: w, height: 17, rx: 8.5 }));
+      pill.append(text(label, { x: box.w - 8 - w / 2, y: 3.5, 'text-anchor': 'middle' }, 'outside-text'));
+      const tip = el('title');
+      tip.textContent = `${n.outside} connection${n.outside === 1 ? '' : 's'} to components outside this view. Select to see them.`;
+      pill.append(tip);
+      g.append(pill);
     }
     return g;
   }
@@ -452,11 +476,22 @@ export class Diagram {
       } else if (sel.kind === 'edge') {
         const e = this.graph.edges.find(x => x.id === sel.id);
         if (e) { edges.add(e.id); nodes.add(e.from.node); nodes.add(e.to.node); }
+      } else if (sel.kind === 'nodes') {
+        // Several things: they stand out together with the lines that run between them
+        const picked = new Set(sel.ids.filter(id => this.graph!.nodes.has(id)));
+        const inside = (id: string) => {
+          for (let n = this.graph!.nodes.get(id); n; n = n.parent) if (picked.has(n.id)) return true;
+          return false;
+        };
+        for (const id of picked) nodes.add(id);
+        for (const e of this.graph.edges) {
+          if (inside(e.from.node) && inside(e.to.node)) { edges.add(e.id); nodes.add(e.from.node); nodes.add(e.to.node); }
+        }
       }
     }
     this.svg.classList.toggle('has-selection', nodes.size + edges.size > 0);
     for (const [id, g] of this.nodeEls) {
-      g.classList.toggle('selected', sel?.kind === 'node' && sel.id === id);
+      g.classList.toggle('selected', (sel?.kind === 'node' && sel.id === id) || (sel?.kind === 'nodes' && sel.ids.includes(id)));
       g.classList.toggle('related', nodes.has(id));
     }
     for (const [id, g] of this.edgeEls) {
@@ -530,6 +565,11 @@ export class Diagram {
       const node = target?.closest<SVGGElement>('g.node');
       if ((ev.metaKey || ev.ctrlKey) && this.events.onSource && (edge || node)) {
         this.events.onSource(edge ? { kind: 'edge', id: edge.dataset.id! } : { kind: 'node', id: node!.dataset.id! });
+        return;
+      }
+      if (ev.shiftKey && node && !edge && this.events.onPick) {
+        lastClick = undefined;
+        this.events.onPick(node.dataset.id!);
         return;
       }
       // Double-click on a group opens or closes it. The browser's own dblclick event

@@ -20,6 +20,10 @@ The project must have been generated (`fprime-util generate`).
 - **Open source**: in the details panel, click a location or a *source* link. Ctrl-click
   (Cmd-click on macOS) a component, group or connection in the diagram to jump straight
   to where it is declared.
+- **Custom view**: the **View** tab, or **Show only this** in the details panel, limits
+  the diagram to the components you choose. Shift-click selects several.
+- **Open in browser**: the button in the diagram's header, or in the panel's title bar,
+  opens the same diagram (and custom view) in a browser window, with more room.
 - **Refresh**: the refresh button in the panel's title bar reads the project again.
 
 ## Needs

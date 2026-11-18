@@ -14,7 +14,7 @@ import type { Level, Measure, VGraph, ViewState } from './core/view.ts';
 import { buildView, levelOf, portDetail } from './core/view.ts';
 import type { Selection } from './diagram.ts';
 import { Diagram } from './diagram.ts';
-import { canOpenInBrowser, canOpenSource, openInBrowser, openSource } from './host.ts';
+import { canOpenInBrowser, canOpenSource, openInBrowser, openSource, reportView } from './host.ts';
 
 export interface Session {
   after: Model;
@@ -127,6 +127,9 @@ export class App {
   private activeChange?: Change;
   private session: Session;
   private instances: Map<string, UInstance>;
+  /** View tab: the groups whose members are listed, and the text in its filter box */
+  private pickerOpen = new Set<string>();
+  private pickerFilter = '';
 
   constructor(session: Session) {
     this.session = session;
@@ -140,6 +143,7 @@ export class App {
     this.diagram = new Diagram($('diagram') as unknown as SVGSVGElement, {
       onSelect: sel => this.select(sel, true),
       onOpen: id => this.toggleGroup(id),
+      onPick: id => this.pick(id),
       onSource: sel => this.openSourceOf(sel),
       onGesture: (direction, focus) => this.autoDetail(direction, focus),
     });
@@ -181,8 +185,8 @@ export class App {
   }
 
   private snapshot(): Shown {
-    const { levels, hiddenLayers, side, changesOnly, bundled } = this.state;
-    return { state: { levels: new Map(levels), hiddenLayers: new Set(hiddenLayers), side, changesOnly, bundled: new Set(bundled) }, mode: this.mode, depth: this.depth, pinned: new Set(this.pinned), fixedPorts: this.fixedPorts };
+    const { levels, hiddenLayers, side, changesOnly, bundled, only } = this.state;
+    return { state: { levels: new Map(levels), hiddenLayers: new Set(hiddenLayers), side, changesOnly, bundled: new Set(bundled), only: only && new Set(only) }, mode: this.mode, depth: this.depth, pinned: new Set(this.pinned), fixedPorts: this.fixedPorts };
   }
 
   /** Shows a notice while a layout runs for longer than a moment */
@@ -215,7 +219,7 @@ export class App {
     const { state, mode, depth, pinned, fixedPorts } = this.shown;
     this.fixedPorts = fixedPorts;
     $<HTMLInputElement>('fixed-ports').checked = fixedPorts;
-    this.state = { ...state, levels: new Map(state.levels), hiddenLayers: new Set(state.hiddenLayers), bundled: new Set(state.bundled) };
+    this.state = { ...state, levels: new Map(state.levels), hiddenLayers: new Set(state.hiddenLayers), bundled: new Set(state.bundled), only: state.only && new Set(state.only) };
     this.mode = mode;
     this.depth = depth;
     this.pinned = new Set(pinned);
@@ -224,6 +228,7 @@ export class App {
     ($('only') as HTMLInputElement).checked = state.changesOnly;
     this.renderLayersTab();
     this.renderGroupsTab();
+    this.viewChanged();
     this.renderStatus();
   }
 
@@ -264,6 +269,7 @@ export class App {
 
   private setMode(mode: Mode, depth = 1): void {
     this.applyMode(mode, depth);
+    if (this.state.only && mode !== 'groups') this.openFor(this.state.only);
     void this.refresh({ animate: true, fit: true });
   }
 
@@ -386,6 +392,12 @@ export class App {
 
   /** Opens whatever is needed to show these instances, then frames them */
   private reveal(names: string[], opts: { ports?: boolean; select?: boolean } = {}): void {
+    // In a custom view, going to a component that is not in it adds it
+    const only = this.state.only;
+    if (only && names.some(n => this.instances.has(n) && !only.has(n))) {
+      for (const n of names) if (this.instances.has(n)) only.add(n);
+      this.viewChanged();
+    }
     for (const name of names) {
       const i = this.instances.get(name);
       const g = this.tree.groupOf.get(name);
@@ -412,6 +424,11 @@ export class App {
   }
 
   private revealGroup(g: Group): void {
+    const only = this.state.only;
+    if (only && !allInstances(g).some(n => only.has(n))) {
+      for (const n of allInstances(g)) only.add(n);
+      this.viewChanged();
+    }
     for (const a of ancestors(g)) {
       if (a.kind !== 'root' && levelOf(this.state, a) < 1) this.state.levels.set(a.id, 1);
       this.pinned.add(a.id);
@@ -470,6 +487,185 @@ export class App {
   }
 
   // -------------------------------------------------------------------------
+  // Custom view: a chosen set of components, with everything else left out
+  // -------------------------------------------------------------------------
+
+  /** Shows only these instances; nothing (or an empty set) goes back to showing everything */
+  private setView(names?: Iterable<string>): void {
+    const set = new Set([...(names ?? [])].filter(n => this.instances.has(n)));
+    const had = this.state.only !== undefined;
+    this.state.only = set.size ? set : undefined;
+    if (this.state.only) this.openFor(this.state.only);
+    else if (had) this.applyMode(this.mode, this.depth);
+    this.viewChanged();
+    clearTimeout(this.panelTimer);
+    void this.refresh({
+      animate: true, fit: true,
+      then: () => {
+        const sel = this.selection;
+        this.select(this.stillThere(sel));
+      },
+    });
+  }
+
+  /** A selection without the things that are no longer drawn */
+  private stillThere(sel: Selection): Selection {
+    if (!sel) return undefined;
+    if (sel.kind === 'edge') return this.graph.edges.some(e => e.id === sel.id) ? sel : undefined;
+    if (sel.kind === 'node') return this.graph.nodes.has(sel.id) ? sel : undefined;
+    const ids = sel.ids.filter(id => this.graph.nodes.has(id));
+    return ids.length > 1 ? { kind: 'nodes', ids } : ids.length ? { kind: 'node', id: ids[0] } : undefined;
+  }
+
+  /** Shift-click: adds a component or group to the selection, or takes it out again */
+  private pick(id: string): void {
+    const sel = this.selection;
+    const ids = sel?.kind === 'nodes' ? [...sel.ids] : sel?.kind === 'node' ? [sel.id] : [];
+    const at = ids.indexOf(id);
+    if (at >= 0) ids.splice(at, 1); else ids.push(id);
+    this.select(ids.length > 1 ? { kind: 'nodes', ids } : ids.length ? { kind: 'node', id: ids[0] } : undefined);
+  }
+
+  /** The instances drawn as, or inside, these nodes */
+  private instancesUnder(ids: string[]): string[] {
+    const picked = new Set(ids);
+    return this.u.instances.map(i => i.name).filter(name => {
+      for (let n = this.graph.repOf.get(name); n; n = n.parent) if (picked.has(n.id)) return true;
+      return false;
+    });
+  }
+
+  private changeView(add: string[], remove: string[] = []): void {
+    const set = new Set(this.state.only ?? []);
+    for (const n of add) set.add(n);
+    for (const n of remove) set.delete(n);
+    this.setView(set);
+  }
+
+  /** Opens the groups that hold these instances, so that the components themselves show */
+  private openFor(names: Iterable<string>): void {
+    if (this.mode === 'groups') return;
+    for (const name of names) {
+      const g = this.tree.groupOf.get(name);
+      if (!g) continue;
+      this.state.bundled?.delete(g.id);
+      for (const a of [...ancestors(g), g]) {
+        if (a.kind === 'root') continue;
+        if (levelOf(this.state, a) < 1) this.state.levels.set(a.id, 1);
+        this.pinned.add(a.id);
+      }
+    }
+  }
+
+  /** Instances with a connection, on a visible layer, to any of these */
+  private neighbours(names: Iterable<string>): string[] {
+    const set = new Set(names), found = new Set<string>();
+    for (const c of this.u.connections) {
+      if (this.state.hiddenLayers.has(c.layer) || !onSide(c.status, this.state.side)) continue;
+      if (set.has(c.from.instance) && !set.has(c.to.instance)) found.add(c.to.instance);
+      if (set.has(c.to.instance) && !set.has(c.from.instance)) found.add(c.from.instance);
+    }
+    return [...found];
+  }
+
+  /** Brings the header, the View tab and the editor up to date with the view */
+  private viewChanged(): void {
+    const only = this.state.only;
+    const chip = $('view-chip');
+    chip.hidden = !only;
+    if (only) {
+      const clear = h('button', { title: 'Leave the custom view' }, 'Show everything');
+      clear.onclick = () => this.setView();
+      chip.replaceChildren(`Custom view · ${only.size} of ${this.u.instances.length}`, clear);
+    }
+    const tab = $('tabs').querySelector<HTMLButtonElement>('[data-tab=view]')!;
+    tab.querySelector('.n')?.remove();
+    if (only) tab.append(h('span', { class: 'n view' }, String(only.size)));
+    this.renderViewList();
+    const query = only ? `view=${[...only].map(encodeURIComponent).join(',')}` : '';
+    reportView(query.length < 6000 ? query : '');
+  }
+
+  private buildViewTab(): void {
+    const filter = h('input', { id: 'view-filter', type: 'search', placeholder: 'Filter by name or component type', autocomplete: 'off', spellcheck: false });
+    filter.oninput = () => { this.pickerFilter = filter.value.trim().toLowerCase(); this.renderViewList(); };
+    $('tab-view').replaceChildren(
+      h('p', { class: 'note' }, 'Tick the components or groups you want and the diagram shows only those. With nothing ticked, everything is shown. You can also Shift-click several in the diagram and choose Show only these.'),
+      h('div', { class: 'view-actions', id: 'view-buttons' }),
+      filter,
+      h('ul', { class: 'picker', id: 'view-list' }));
+  }
+
+  private renderViewList(): void {
+    const only = this.state.only;
+    const q = this.pickerFilter;
+    const button = (label: string, title: string, run: () => void) => {
+      const b = h('button', { class: 'ghost', title, disabled: !only }, label);
+      b.onclick = run;
+      return b;
+    };
+    $('view-buttons').replaceChildren(
+      button('Add neighbours', 'Add every component connected, on a visible layer, to one already in the view', () => this.changeView(this.neighbours(only ?? []))),
+      button('Show everything', 'Leave the custom view', () => this.setView()));
+
+    const instanceRow = (name: string): HTMLLIElement => {
+      const i = this.instances.get(name)!;
+      const box = h('input', { type: 'checkbox', checked: !!only?.has(name) });
+      box.onchange = () => box.checked ? this.changeView([name]) : this.changeView([], [name]);
+      return h('li', {}, h('div', { class: 'row', title: `${i.name} · ${i.component}` },
+        h('span', { class: 'twist' }), h('label', {}, box, h('span', {}, i.short)), h('span', { class: 't' }, i.component.split('.').pop()!)));
+    };
+    const byShort = (a: string, b: string) => this.instances.get(a)!.short.localeCompare(this.instances.get(b)!.short);
+    const groupRow = (g: Group): HTMLLIElement => {
+      const members = allInstances(g);
+      const chosen = only ? members.filter(n => only.has(n)).length : 0;
+      const box = h('input', { type: 'checkbox', checked: chosen === members.length && chosen > 0, indeterminate: chosen > 0 && chosen < members.length });
+      box.onchange = () => box.checked ? this.changeView(members) : this.changeView([], members);
+      const open = this.pickerOpen.has(g.id);
+      const twist = h('button', { class: 'twist', title: open ? 'Hide the members' : 'List the members' }, open ? '▾' : '▸');
+      twist.onclick = () => { open ? this.pickerOpen.delete(g.id) : this.pickerOpen.add(g.id); this.renderViewList(); };
+      const li = h('li', { class: 'group' }, h('div', { class: 'row', title: g.origin },
+        twist, h('label', {}, box, h('span', {}, g.label)), h('span', { class: 'count' }, chosen ? `${chosen} of ${members.length}` : String(members.length))));
+      if (open) li.append(h('ul', {}, ...g.children.map(groupRow), ...[...g.instances].sort(byShort).map(instanceRow)));
+      return li;
+    };
+    const root = this.tree.root;
+    let rows: HTMLLIElement[];
+    if (q) {
+      rows = [
+        ...[...this.tree.byId.values()].filter(g => g.kind !== 'root' && g.label.toLowerCase().includes(q)).map(groupRow),
+        ...this.u.instances.filter(i => i.name.toLowerCase().includes(q) || i.component.toLowerCase().includes(q)).map(i => i.name).sort(byShort).map(instanceRow),
+      ];
+    } else {
+      rows = [...root.children.map(groupRow), ...[...root.instances].sort(byShort).map(instanceRow)];
+    }
+    $('view-list').replaceChildren(...rows);
+    if (!rows.length) $('view-list').append(h('li', { class: 'note' }, 'Nothing matches.'));
+  }
+
+  /** Buttons in the details panel that put a component or group in or out of the view */
+  private viewActions(names: string[], several = false): HTMLElement {
+    const [it, its] = several ? ['these', 'their'] : ['this', 'its'];
+    const only = this.state.only;
+    const button = (label: string, title: string, run: () => void) => {
+      const b = h('button', { class: 'ghost', title }, label);
+      b.onclick = run;
+      return b;
+    };
+    const withNeighbours = () => [...names, ...this.neighbours(names)];
+    if (!only) {
+      return h('div', { class: 'view-actions' },
+        button(`Show only ${it}`, 'Hide every other component (a custom view)', () => this.setView(names)),
+        button(`With ${its} neighbours`, `Show only ${it} and what ${several ? 'they are' : 'it is'} connected to on the visible layers`, () => this.setView(withNeighbours())));
+    }
+    return h('div', { class: 'view-actions' },
+      names.every(n => only.has(n))
+        ? button('Remove from view', `Take ${it} out of the custom view`, () => this.changeView([], names))
+        : button('Add to view', `Add all of ${it} to the custom view`, () => this.changeView(names)),
+      button(`Add ${its} neighbours`, `Add what ${several ? 'these are' : 'this is'} connected to on the visible layers`, () => this.changeView(withNeighbours())));
+  }
+
+  // -------------------------------------------------------------------------
   // Chrome: header, tabs, legend
   // -------------------------------------------------------------------------
 
@@ -523,7 +719,7 @@ export class App {
     const tabs = $('tabs');
     const show = (name: string) => {
       for (const b of tabs.querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === name);
-      for (const t of ['changes', 'layers', 'groups']) $(`tab-${t}`).hidden = t !== name;
+      for (const t of ['changes', 'layers', 'groups', 'view']) $(`tab-${t}`).hidden = t !== name;
     };
     for (const b of tabs.querySelectorAll('button')) b.onclick = () => show(b.dataset.tab!);
     if (u.isDiff) {
@@ -535,6 +731,8 @@ export class App {
       this.renderChangesTab();
     }
     this.renderLayersTab();
+    this.buildViewTab();
+    this.viewChanged();
 
     const legend = $('legend');
     const key = (color: string, label: string) => {
@@ -575,6 +773,7 @@ export class App {
       shown ? `${shown} component${shown === 1 ? '' : 's'}` : '',
       `${conns} connection${conns === 1 ? '' : 's'} in ${this.graph.edges.length} line${this.graph.edges.length === 1 ? '' : 's'}`,
       hidden ? `${hidden} hidden by layers` : '',
+      this.state.only ? `${this.u.instances.length - this.state.only.size} components outside this view` : '',
     ].filter(Boolean);
     $('status').textContent = parts.join(' · ');
   }
@@ -777,9 +976,33 @@ export class App {
         ...this.connectionList(e.connections),
       ];
     }
+    if (sel.kind === 'nodes') return this.pickedDetails(sel.ids);
     const node = this.graph.nodes.get(sel.id);
     if (!node) return undefined;
     return node.kind === 'group' ? this.groupDetails(node.group!) : this.instanceDetails(node.instance!);
+  }
+
+  /** Details for several things picked with Shift-click */
+  private pickedDetails(ids: string[]): (Node | string)[] | undefined {
+    const nodes = ids.map(id => this.graph.nodes.get(id)).filter((n): n is NonNullable<typeof n> => !!n);
+    if (!nodes.length) return undefined;
+    const names = this.instancesUnder(nodes.map(n => n.id));
+    const set = new Set(names);
+    const between = this.u.connections.filter(c => set.has(c.from.instance) && set.has(c.to.instance)
+      && c.from.instance !== c.to.instance && !this.state.hiddenLayers.has(c.layer) && onSide(c.status, this.state.side));
+    return [
+      h('h2', {}, `${nodes.length} selected`),
+      h('div', { class: 'type' }, `${names.length} component${names.length === 1 ? '' : 's'} · ${between.length} connection${between.length === 1 ? '' : 's'} between them`),
+      this.viewActions(names, true),
+      h('p', { class: 'note' }, 'Shift-click adds a component or group to the selection, or takes it out.'),
+      h('ul', { class: 'plain' }, ...nodes.map(n => {
+        const drop = h('a', { class: 'jump', title: 'Take out of the selection' }, n.label);
+        drop.onclick = () => this.pick(n.id);
+        return h('li', {}, drop, h('span', { class: 'g' }, ` ${n.sublabel}`));
+      })),
+      between.length ? h('h3', {}, `Connections between them (${between.length})`) : '',
+      ...this.connectionList(between),
+    ];
   }
 
   /** A source location: a link that opens the file when running inside VS Code */
@@ -804,6 +1027,7 @@ export class App {
       if (c) openSource(c.loc, this.sideOf(c.status));
       return;
     }
+    if (sel.kind !== 'node') return;
     const node = this.graph.nodes.get(sel.id);
     if (node?.instance) {
       openSource((node.instance.after ?? node.instance.before)?.loc, this.sideOf(node.instance.status));
@@ -855,9 +1079,13 @@ export class App {
       i.events.length ? `${i.events.length} events` : '',
       i.params.length ? `${i.params.length} parameters` : '',
     ].filter(Boolean).join(', ');
+    const only = this.state.only;
+    const outside = (c: UConnection) => !!only && !only.has(c.from.instance === i.name ? c.to.instance : c.from.instance);
+    const leaving = visible.filter(outside).length;
     return [
       h('h2', {}, i.short),
       h('div', { class: 'type' }, `${i.kind} · ${i.component}`),
+      this.viewActions([i.name]),
       i.status !== 'same' ? h('h3', {}, i.status === 'changed' ? 'What changed' : `Status: ${i.status}`) : '',
       i.changes.length ? h('ul', { class: 'plain' }, ...i.changes.map(c => h('li', { class: 'st-changed' }, c))) : '',
       cur.annotation || i.componentAnnotation ? h('p', { class: 'annotation' }, cur.annotation ?? i.componentAnnotation ?? '') : '',
@@ -878,9 +1106,11 @@ export class App {
             const out = c.from.instance === i.name;
             const other = out ? c.to : c.from;
             return h('div', { class: `st-${c.status}` }, out ? '→ ' : '← ', this.jump(other.instance, endpoint(other)),
-              c.note ? h('span', { class: 'g' }, ` ${c.note}`) : '');
+              c.note ? h('span', { class: 'g' }, ` ${c.note}`) : '',
+              outside(c) ? h('span', { class: 'g outside-note' }, ' outside this view') : '');
           })),
       ]),
+      leaving ? h('p', { class: 'note' }, `${leaving} of these connections go to components outside this view. Select one to add it.`) : '',
       conns.length > visible.length ? h('p', { class: 'note' }, `${conns.length - visible.length} more connections are on hidden layers.`) : '',
       unconnected.length ? h('h3', {}, `Unconnected ports (${unconnected.length})`) : '',
       unconnected.length ? h('p', { class: 'note' }, unconnected.map(p => p.name).join(', ')) : '',
@@ -900,6 +1130,8 @@ export class App {
       const label = og?.label ?? other;
       peers.set(label, (peers.get(label) ?? 0) + 1);
     }
+    const only = this.state.only;
+    const leaving = only ? crossing.filter(c => only.has(set.has(c.from.instance) ? c.from.instance : c.to.instance) && !only.has(set.has(c.from.instance) ? c.to.instance : c.from.instance)) : [];
     const open = h('button', { class: 'ghost' }, levelOf(this.state, g) === 0 ? 'Open group' : 'Close group');
     open.onclick = () => { this.toggleGroup(g.id); this.select({ kind: 'node', id: g.id }); };
     return [
@@ -910,6 +1142,10 @@ export class App {
         : '',
       g.description ? h('p', { class: 'annotation' }, g.description) : '',
       g.kind !== 'root' ? h('p', {}, open) : '',
+      g.kind !== 'root' ? this.viewActions(members) : '',
+      leaving.length ? h('h3', {}, `Connections outside this view (${leaving.length})`) : '',
+      leaving.length ? h('p', { class: 'note' }, 'Select an end to add that component to the view.') : '',
+      ...this.connectionList(leaving),
       peers.size ? h('h3', {}, 'Connected to') : '',
       peers.size ? h('table', {}, ...[...peers.entries()].sort((a, b) => b[1] - a[1]).map(([label, n]) => h('tr', {}, h('td', {}, String(n)), h('td', {}, label)))) : '',
       top?.ports.length ? h('h3', {}, `Topology ports (${top.ports.length})`) : '',
@@ -926,7 +1162,7 @@ export class App {
   }
 
   // -------------------------------------------------------------------------
-  // URL parameters: ?detail=ports&open=Gnc,Eps:2&side=before&only=1&sel=Gnc.imu&change=3
+  // URL parameters: ?detail=ports&open=Gnc,Eps:2&side=before&only=1&view=Gnc,Eps.pdu&sel=Gnc.imu&change=3
   // -------------------------------------------------------------------------
 
   private applyUrl(): void {
@@ -948,6 +1184,13 @@ export class App {
     const side = q.get('side') as Side | null;
     if (side && this.u.isDiff) this.setSide(side, false);
     if (q.get('only') && this.u.isDiff) { this.state.changesOnly = true; $<HTMLInputElement>('only').checked = true; }
+    const view = (q.get('view') ?? '').split(',').filter(Boolean).flatMap(part =>
+      this.instances.has(part) ? [part] : [...this.tree.byId.values()].filter(g => g.kind !== 'root' && (g.label === part || g.id === part)).flatMap(allInstances));
+    if (view.length) {
+      this.state.only = new Set(view);
+      this.openFor(view);
+      this.viewChanged();
+    }
     if (q.get('layers') === 'all') this.state.hiddenLayers.clear();
     if (q.get('layers')) this.renderLayersTab();
   }

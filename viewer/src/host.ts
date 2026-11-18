@@ -26,6 +26,11 @@ export function openInBrowser(): void {
   vscode?.postMessage({ type: 'browser' });
 }
 
+/** Tells the editor which custom view is showing, so that a browser window opens on the same one */
+export function reportView(query: string): void {
+  vscode?.postMessage({ type: 'view', query });
+}
+
 /** Keeps the page's light or dark colours in step with the VS Code colour theme */
 export function followEditorTheme(): void {
   if (!vscode) return;

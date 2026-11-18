@@ -281,6 +281,8 @@ class TopologyPanel {
   private loads = 0;
   /** The local viewer serving this panel's diagram to a browser, once asked for */
   private browser?: { child: ChildProcess; url: string };
+  /** The custom view the page is showing, as URL parameters for a browser window */
+  private viewQuery = '';
 
   constructor(private readonly request: Request, private session: Session) {
     const name = session.after.topology.split('.').pop() ?? 'Topology';
@@ -312,7 +314,8 @@ class TopologyPanel {
     try {
       if (!this.browser) this.browser = await this.startViewer();
       // In a remote window (WSL, SSH) this also forwards the port to the local machine
-      const address = await vscode.env.asExternalUri(vscode.Uri.parse(this.browser.url));
+      // The browser window starts on the custom view that the panel is showing
+      const address = await vscode.env.asExternalUri(vscode.Uri.parse(this.browser.url + (this.viewQuery ? `?${this.viewQuery}` : '')));
       await vscode.env.openExternal(address);
     } catch (e) {
       void vscode.window.showErrorMessage(`F Prime topology: could not open the browser: ${(e as Error).message}`);
@@ -377,10 +380,12 @@ class TopologyPanel {
     return page.replace(/<head>/, `<head>\n<!-- load ${++this.loads} -->\n<base href="${base}/">\n<meta http-equiv="Content-Security-Policy" content="${csp}">`);
   }
 
-  private receive(message: { type?: string; file?: string; line?: number; col?: number; side?: string }): void {
+  private receive(message: { type?: string; query?: string; file?: string; line?: number; col?: number; side?: string }): void {
     if (message.type === 'ready') {
       const { after, before, labels, sidecar } = this.session;
       void this.panel.webview.postMessage({ type: 'session', session: { after, before, labels, sidecar } });
+    } else if (message.type === 'view') {
+      this.viewQuery = typeof message.query === 'string' ? message.query : '';
     } else if (message.type === 'browser') {
       void this.openInBrowser();
     } else if (message.type === 'open' && message.file) {

@@ -17,6 +17,7 @@
       <button data-side="after">After</button>
     </div>
     <label class="check" id="only-wrap" hidden><input type="checkbox" id="only"> Only changes</label>
+    <span id="view-chip" hidden></span>
     <div class="spacer"></div>
     <div class="seg" id="detail" title="How much detail to show">
       <button data-mode="auto" class="on" title="Detail follows the zoom level">Auto</button>
@@ -38,10 +39,12 @@
       <button data-tab="changes" hidden>Changes</button>
       <button data-tab="layers" class="on">Layers</button>
       <button data-tab="groups">Groups</button>
+      <button data-tab="view" title="Choose which components to show">View</button>
     </nav>
     <section id="tab-changes" class="tab" hidden></section>
     <section id="tab-layers" class="tab"></section>
     <section id="tab-groups" class="tab" hidden></section>
+    <section id="tab-view" class="tab" hidden></section>
   </aside>
 
   <main id="canvas">

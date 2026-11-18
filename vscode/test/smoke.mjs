@@ -103,6 +103,11 @@ assert.equal(served.after.instances.length, session.after.instances.length, 'the
 assert.equal((await fetch(seen.external[0])).status, 200);
 await commands.get('fprimeViz.openInBrowser')();
 assert.equal(seen.external[1], seen.external[0], 'asking again reuses the same viewer');
+// A custom view in the panel carries over to the browser window
+panel.receive({ type: 'view', query: 'view=Gnc' });
+await commands.get('fprimeViz.openInBrowser')();
+assert.equal(seen.external[2], `${seen.external[0]}?view=Gnc`, 'the browser opens on the custom view');
+panel.receive({ type: 'view', query: '' });
 console.log(`open in browser: ${seen.external[0]}`);
 
 // Refresh reloads the page
