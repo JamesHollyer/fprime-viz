@@ -8,7 +8,9 @@
 // Needs the extension built and packaged once (tools/package-vscode.sh), for out/ and tool/.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,6 +18,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const [deployment, gitDeployment, needsFull] = process.argv.slice(2);
 assert.ok(deployment, 'usage: node test/smoke.mjs <deployment folder> [<deployment folder in git>]');
 
+// Records that the extension keeps (where a coding agent finds this window, kept
+// checkouts) go to a folder of the test's own
+process.env.XDG_CACHE_HOME = mkdtempSync(join(tmpdir(), 'fprime-viz-smoke-'));
 const seen = { errors: [], warnings: [], infos: [], opened: [], panels: [], picks: [], external: [] };
 let nextPick, nextChoice;
 const commands = new Map();
@@ -30,7 +35,8 @@ const vscode = {
   env: { asExternalUri: async uri => uri, openExternal: async uri => { seen.external.push(uri.toString()); return true; } },
   commands: { registerCommand: (id, fn) => { commands.set(id, fn); return { dispose() {} }; } },
   workspace: {
-    workspaceFolders: undefined,
+    workspaceFolders: [{ uri: { scheme: 'file', fsPath: dirname(deployment ?? here) } }],
+    onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
     getConfiguration: () => ({ get: () => '' }),
     openTextDocument: async uri => ({ uri }),
   },
@@ -44,9 +50,9 @@ const vscode = {
     showQuickPick: async items => { seen.picks.push(items); return nextPick?.(items); },
     showInputBox: async () => undefined,
     showTextDocument: async (doc, options) => { seen.opened.push({ file: doc.uri.fsPath, line: options.selection.start.line + 1 }); },
-    createWebviewPanel: (type, title) => {
+    createWebviewPanel: (type, title, show) => {
       const panel = {
-        type, title, active: true, posted: [], html: '',
+        type, title, show, active: true, visible: true, revealed: 0, reveal() { panel.revealed++; }, posted: [], html: '',
         webview: {
           cspSource: 'https://resource.test',
           asWebviewUri: uri => ({ toString: () => `https://resource.test${uri.fsPath}` }),
@@ -155,5 +161,64 @@ if (gitDeployment && needsFull) {
   assert.match(seen.infos.at(-1) ?? '', /no generated checkout/);
   console.log(`clean: "${seen.infos.at(-2)}"`);
 }
+// A coding agent, through the "fprime-viz mcp" server, reaches this window
+{
+  const editors = join(process.env.XDG_CACHE_HOME, 'fprime-viz', 'editors');
+  for (let i = 0; i < 50 && !(existsSync(editors) && readdirSync(editors).length); i++) await new Promise(r => setTimeout(r, 100));
+  const record = JSON.parse(readFileSync(join(editors, readdirSync(editors)[0]), 'utf8'));
+  const at = `http://127.0.0.1:${record.port}`;
+  const headers = { 'x-fprime-viz-token': record.token, 'content-type': 'application/json' };
+  assert.equal((await fetch(`${at}/state`)).status, 403, 'requests without the token are refused');
+
+  // What the panel shows
+  panel.receive({ type: 'state', state: { at: 5, topology: session.after.topology, view: null, selection: null } });
+  const states = await (await fetch(`${at}/state`, { headers })).json();
+  assert.equal(states.length, 1);
+  assert.equal(states[0].folder, deployment);
+
+  // A view for the topology the panel already shows goes to that panel
+  const count = seen.panels.length;
+  const command = { view: [session.after.instances[0].name], detail: 'ports' };
+  let res = await fetch(`${at}/show`, { method: 'POST', headers, body: JSON.stringify({ folder: deployment, deployment: session.after.topology, command }) });
+  assert.equal(res.status, 200);
+  assert.deepEqual(panel.posted.at(-1), { type: 'command', command });
+  assert.equal(seen.panels.length, count, 'no second panel');
+
+  // Another topology gets a panel of its own, beside the chat, from the model that was sent
+  const other = join(mkdtempSync(join(tmpdir(), 'fprime-viz-smoke-')), 'session.json');
+  writeFileSync(other, JSON.stringify({ after: { ...session.after, topology: 'Other.Top' } }));
+  res = await fetch(`${at}/show`, { method: 'POST', headers, body: JSON.stringify({ folder: dirname(other), deployment: 'Other.Top', sessionFile: other, command }) });
+  assert.equal(res.status, 200);
+  const fresh = seen.panels.at(-1);
+  assert.equal(seen.panels.length, count + 1);
+  assert.equal(fresh.show.viewColumn, vscode.ViewColumn.Beside);
+  assert.equal(fresh.show.preserveFocus, true);
+  fresh.receive({ type: 'ready' });
+  assert.deepEqual(fresh.posted.map(m => m.type), ['session', 'command'], 'the view follows the model once the page is up');
+  console.log('agent: view shown in the open panel, and in a new one');
+
+  // The same through the real MCP server
+  const mcp = spawn(process.execPath, [join(here, '../tool/lib/cli.mjs'), 'mcp', deployment, '--no-open'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  let buffer = '';
+  const answers = new Map();
+  mcp.stdout.on('data', d => {
+    buffer += d;
+    for (let i; (i = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(i + 1)) { const m = JSON.parse(buffer.slice(0, i)); answers.get(m.id)?.(m); }
+  });
+  let next = 1;
+  const call = (method, params) => new Promise(r => { answers.set(next, r); mcp.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: next++, method, params })}\n`); });
+  const tool = async (name, args = {}) => (await call('tools/call', { name, arguments: args })).result;
+  await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '0' } });
+  const first = session.after.instances[0].name;
+  const shown = await tool('show_topology', { components: [first] });
+  assert.ok(!shown.isError, shown.content[0].text);
+  assert.match(shown.content[0].text, /panel in VS Code/);
+  assert.deepEqual(panel.posted.at(-1).command.view, [first]);
+  const looking = await tool('current_view');
+  assert.match(looking.content[0].text, new RegExp(`Diagram: ${session.after.topology.replace('.', '\\.')}, in the fprime-viz panel`));
+  mcp.stdin.end();
+  console.log(`agent, through the MCP server: ${shown.content[0].text.split('\n')[0]}`);
+}
 extension.deactivate();
+assert.equal(readdirSync(join(process.env.XDG_CACHE_HOME, 'fprime-viz', 'editors')).length, 0, 'the record of this window is removed');
 console.log('ok');

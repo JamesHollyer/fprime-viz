@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "fprime-viz": {
+      "command": "tools/bin/fprime-viz",
+      "args": ["mcp", "testbed/kestrel/Kestrel"]
+    }
+  }
+}

@@ -2,7 +2,7 @@
   "name": "fprime-viz",
   "displayName": "F Prime Topology Viewer",
   "description": "Visualize and compare F Prime topologies: logical zoom from groups to ports, and a comparison view against any git revision.",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "publisher": "fprime-viz",
   "license": "Apache-2.0",
   "private": true,
@@ -31,7 +31,7 @@
       },
       {
         "command": "fprimeViz.compare",
-        "title": "Compare Topology with Git Revision…",
+        "title": "Compare Topology with Git Revision\u2026",
         "category": "F Prime"
       },
       {
@@ -123,5 +123,8 @@
     "@vscode/vsce": "^3.2.0",
     "esbuild": "^0.25.0",
     "typescript": "^5.9.3"
-  }
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ]
 }

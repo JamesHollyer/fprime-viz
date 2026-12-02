@@ -14,7 +14,7 @@ import type { Level, Measure, VGraph, ViewState } from './core/view.ts';
 import { buildView, levelOf, portDetail } from './core/view.ts';
 import type { Selection } from './diagram.ts';
 import { Diagram } from './diagram.ts';
-import { canOpenInBrowser, canOpenSource, openInBrowser, openSource, reportView } from './host.ts';
+import { canOpenInBrowser, canOpenSource, openInBrowser, openSource, reportState, reportView } from './host.ts';
 
 export interface Session {
   after: Model;
@@ -24,6 +24,17 @@ export interface Session {
 }
 
 type Mode = 'auto' | 'groups' | 'components' | 'ports';
+
+/** A request from outside the page (the fprime-viz MCP server) to change what is shown */
+export interface ViewCommand {
+  /** Full instance names to show as a custom view; null shows everything again */
+  view?: string[] | null;
+  detail?: Mode;
+  /** Layers to switch on in addition to those already visible */
+  showLayers?: string[];
+  /** Full name of an instance to select and frame */
+  select?: string;
+}
 
 /** Thresholds for the automatic detail level */
 const ZOOM = {
@@ -182,6 +193,7 @@ export class App {
     this.applyFocus();
     this.renderStatus();
     this.renderGroupsTab();
+    this.report();
   }
 
   private snapshot(): Shown {
@@ -944,6 +956,7 @@ export class App {
   private select(sel: Selection, fromClick = false): void {
     this.selection = sel;
     this.diagram.select(sel);
+    this.report();
     clearTimeout(this.panelTimer);
     const panel = $('right');
     // The first click of a double-click on a group must not slide the details panel
@@ -1205,6 +1218,62 @@ export class App {
       const c = this.u.changes.filter(x => !x.quiet)[Number(change)];
       if (c) this.focusChange(c);
     }
+  }
+
+  /** Tells the host what is on screen: the answer to "what am I looking at?" */
+  report(): void {
+    if (!this.graph) return;
+    const { state, graph, u } = this;
+    const nodes = [...graph.nodes.values()];
+    const sel = this.stillThere(this.selection);
+    let selection: object | null = null;
+    if (sel?.kind === 'edge') {
+      const e = graph.edges.find(x => x.id === sel.id)!;
+      selection = { kind: 'connection', connections: e.connections.map(c => `${endpoint(c.from)} -> ${endpoint(c.to)} [${c.graph}]`) };
+    } else if (sel?.kind === 'nodes') {
+      selection = { kind: 'several', items: sel.ids.map(id => graph.nodes.get(id)!.label), components: this.instancesUnder(sel.ids) };
+    } else if (sel) {
+      const node = graph.nodes.get(sel.id)!;
+      selection = node.instance
+        ? { kind: 'component', name: node.instance.name }
+        : { kind: 'group', label: node.label, components: this.instancesUnder([node.id]) };
+    }
+    reportState({
+      at: Date.now(),
+      topology: u.name,
+      compare: u.isDiff ? { before: this.session.labels?.before ?? 'before', after: this.session.labels?.after ?? 'after', side: state.side, onlyChanges: state.changesOnly } : undefined,
+      view: state.only ? [...state.only].sort() : null,
+      detail: this.mode,
+      drawn: nodes.filter(n => n.kind === 'instance').map(n => n.id).sort(),
+      collapsed: nodes.filter(n => n.kind === 'group' && n.collapsed).map(n => ({ group: n.label, components: Number(n.sublabel.split(' ')[0]) || 0 })),
+      layersOn: u.layers.filter(l => !state.hiddenLayers.has(l.name)).map(l => l.name),
+      layersOff: u.layers.filter(l => state.hiddenLayers.has(l.name)).map(l => l.name),
+      selection,
+    });
+  }
+
+  /** Applies a request from outside the page; parts it leaves out stay as they are */
+  command(c: ViewCommand): void {
+    if (c.detail && ['auto', 'groups', 'components', 'ports'].includes(c.detail)) this.applyMode(c.detail, 1);
+    let layers = false;
+    for (const name of c.showLayers ?? []) layers = this.state.hiddenLayers.delete(name) || layers;
+    if (layers) this.renderLayersTab();
+    if (c.view !== undefined) {
+      const names = (c.view ?? []).filter(n => this.instances.has(n));
+      const had = this.state.only !== undefined;
+      this.state.only = names.length ? new Set(names) : undefined;
+      if (!this.state.only && had && !c.detail) this.applyMode(this.mode, this.depth);
+    }
+    if (this.state.only) this.openFor(this.state.only);
+    this.viewChanged();
+    clearTimeout(this.panelTimer);
+    void this.refresh({
+      animate: true, fit: true,
+      then: () => {
+        if (c.select && this.instances.has(c.select)) this.reveal([c.select], { select: true });
+        else this.select(this.stillThere(this.selection));
+      },
+    });
   }
 
   /** For automated checks */

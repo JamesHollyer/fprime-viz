@@ -1,15 +1,27 @@
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { parse } from 'yaml';
-import { App, type Session, useLayoutWorkerScript } from './app.ts';
+import { App, type Session, type ViewCommand, useLayoutWorkerScript } from './app.ts';
 import type { Sidecar } from './core/groups.ts';
 import type { Model } from './core/model.ts';
-import { followEditorTheme, vscode } from './host.ts';
+import { followEditorTheme, useLiveChannel, vscode } from './host.ts';
 
 const drop = document.getElementById('drop')!;
 
+let app: App | undefined;
+/** Requests that arrived before the diagram was up */
+const waiting: ViewCommand[] = [];
+
 function start(session: Session): void {
   drop.hidden = true;
-  (window as unknown as { app: App }).app = new App(session);
+  app = new App(session);
+  (window as unknown as { app: App }).app = app;
+  for (const c of waiting.splice(0)) app.command(c);
+}
+
+/** A request from the fprime-viz MCP server to change the view */
+function command(c: ViewCommand | undefined): void {
+  if (!c || typeof c !== 'object') return;
+  if (app) app.command(c); else waiting.push(c);
 }
 
 function fail(message: string): void {
@@ -69,8 +81,9 @@ async function bootInEditor(): Promise<void> {
     useLayoutWorkerScript(undefined);
   }
   window.addEventListener('message', ev => {
-    const message = ev.data as { type?: string; session?: Session; error?: string };
+    const message = ev.data as { type?: string; session?: Session; error?: string; command?: ViewCommand };
     if (message.type === 'session' && message.session) start(message.session);
+    else if (message.type === 'command') command(message.command);
     else if (message.type === 'error') fail(message.error ?? 'Could not load the topology.');
   });
   vscode!.postMessage({ type: 'ready' });
@@ -84,6 +97,14 @@ async function boot(): Promise<void> {
     const res = await fetch('session.json');
     if (!res.ok || !(res.headers.get('content-type') ?? '').includes('json')) throw new Error('no session');
     start(await res.json() as Session);
+    // The command that serves this page can change the view while it is open
+    try {
+      const events = new EventSource('events');
+      events.onopen = () => { useLiveChannel(); app?.report(); };
+      events.onmessage = ev => { try { command(JSON.parse(ev.data as string) as ViewCommand); } catch { /* not a command */ } };
+      // A server without the channel (an older command, a static copy): stop asking
+      events.onerror = () => { if (events.readyState !== EventSource.OPEN) events.close(); };
+    } catch { /* no live channel */ }
   } catch {
     drop.hidden = false;
   }

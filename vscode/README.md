@@ -24,6 +24,11 @@ The project must have been generated (`fprime-util generate`).
   the diagram to the components you choose. Shift-click selects several.
 - **Open in browser**: the button in the diagram's header, or in the panel's title bar,
   opens the same diagram (and custom view) in a browser window, with more room.
+- **Coding agents**: with the `fprime-viz mcp` server registered (see the main README),
+  an agent such as Claude Code can open a diagram in this panel, change its view, and
+  ask what you have on screen or selected. For that the extension listens on this
+  machine only (127.0.0.1), and requests must carry a token that only programs running
+  as you can read (`~/.cache/fprime-viz/editors`).
 - **Refresh**: the refresh button in the panel's title bar reads the project again.
 
 ## Needs

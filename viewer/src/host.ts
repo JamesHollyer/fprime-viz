@@ -31,6 +31,20 @@ export function reportView(query: string): void {
   vscode?.postMessage({ type: 'view', query });
 }
 
+let liveChannel = false;
+
+/** Called when the command serving this page listens for what the page shows */
+export function useLiveChannel(): void {
+  liveChannel = true;
+}
+
+/** Tells whoever hosts the page (the editor, or the fprime-viz command) what is on screen,
+ *  so that a coding agent can be asked about "what I am looking at" */
+export function reportState(state: object): void {
+  if (vscode) vscode.postMessage({ type: 'state', state });
+  else if (liveChannel) void fetch('state', { method: 'POST', body: JSON.stringify(state), keepalive: true }).catch(() => { /* nobody listening */ });
+}
+
 /** Keeps the page's light or dark colours in step with the VS Code colour theme */
 export function followEditorTheme(): void {
   if (!vscode) return;

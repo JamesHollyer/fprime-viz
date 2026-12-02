@@ -3,7 +3,9 @@
 // (tool/lib/viewer) draws the result in a panel.
 
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -58,11 +60,106 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('fprimeViz.openInBrowser', () => [...panels].find(p => p.active)?.openInBrowser()),
     vscode.commands.registerCommand('fprimeViz.clean', clean),
   );
+  startControl(context);
 }
 
 export function deactivate(): void {
   for (const p of panels) p.dispose();
   for (const s of servers) s.kill();
+  stopControl();
+}
+
+// ---------------------------------------------------------------------------
+// Requests from a coding agent (the "fprime-viz mcp" server)
+// ---------------------------------------------------------------------------
+//
+// The MCP server runs as a separate process, started by the agent. So that it can put a
+// diagram in this window, and ask what a diagram shows, the extension listens on this
+// machine only (127.0.0.1) and leaves a note saying where: one small file per window in
+// ~/.cache/fprime-viz/editors, holding the port and a token that requests must carry.
+
+let control: { server: http.Server; record: string } | undefined;
+
+function startControl(context: vscode.ExtensionContext): void {
+  const token = randomBytes(16).toString('hex');
+  const dir = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'fprime-viz', 'editors');
+  const record = path.join(dir, `${process.pid}.json`);
+  const server = http.createServer((req, res) => {
+    const answer = (code: number, body: unknown) => {
+      res.writeHead(code, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.headers['x-fprime-viz-token'] !== token) { answer(403, { error: 'not allowed' }); return; }
+    if (req.method === 'GET' && req.url === '/state') {
+      answer(200, [...panels].map(p => p.screen()).filter(Boolean));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/show') {
+      let text = '';
+      req.on('data', d => { if (text.length < 1 << 20) text += String(d); });
+      req.on('end', () => {
+        try {
+          showForAgent(JSON.parse(text) as AgentRequest);
+          answer(200, { shown: true });
+        } catch (e) {
+          log.appendLine(`A request from the fprime-viz MCP server failed: ${(e as Error).message}`);
+          answer(500, { error: (e as Error).message });
+        }
+      });
+      return;
+    }
+    answer(404, { error: 'not found' });
+  });
+  const write = () => {
+    const address = server.address();
+    if (!address || typeof address === 'string') return;
+    const folders = (vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === 'file').map(f => {
+      try { return fs.realpathSync(f.uri.fsPath); } catch { return f.uri.fsPath; }
+    });
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(record, JSON.stringify({ pid: process.pid, port: address.port, token, folders }), { mode: 0o600 });
+    } catch (e) {
+      log.appendLine(`Could not write ${record}, so coding agents cannot reach this window: ${(e as Error).message}`);
+    }
+  };
+  server.on('error', e => log.appendLine(`Could not listen for the fprime-viz MCP server: ${e.message}`));
+  server.listen(0, '127.0.0.1', write);
+  control = { server, record };
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(write),
+    { dispose: stopControl },
+  );
+}
+
+function stopControl(): void {
+  if (!control) return;
+  control.server.close();
+  try { fs.rmSync(control.record, { force: true }); } catch { /* already gone */ }
+  control = undefined;
+}
+
+/** What the MCP server sends to have a view shown */
+interface AgentRequest {
+  folder: string;
+  /** Topology name, as in the model */
+  deployment?: string;
+  /** The model the MCP server already read, as written by "fprime-viz session" */
+  sessionFile?: string;
+  command: unknown;
+}
+
+/** Shows a view chosen by a coding agent: in the panel that has that topology, else in a new one */
+function showForAgent(request: AgentRequest): void {
+  const folder = path.resolve(request.folder);
+  let panel = [...panels].find(p => p.shows(folder, request.deployment));
+  if (!panel) {
+    if (!request.sessionFile || !fs.existsSync(request.sessionFile)) throw new Error('no panel shows that topology and no model was sent');
+    const session = JSON.parse(fs.readFileSync(request.sessionFile, 'utf8')) as Session;
+    panel = new TopologyPanel({ folder, deployment: session.after.topology }, session, vscode.ViewColumn.Beside);
+    panels.add(panel);
+  }
+  panel.command(request.command);
 }
 
 // ---------------------------------------------------------------------------
@@ -283,13 +380,20 @@ class TopologyPanel {
   private browser?: { child: ChildProcess; url: string };
   /** The custom view the page is showing, as URL parameters for a browser window */
   private viewQuery = '';
+  /** What the page last said it shows, for a coding agent's "what am I looking at?" */
+  private state?: { at?: number };
+  /** The page is up and has its model */
+  private started = false;
+  /** Requests from a coding agent that arrived before the page was up */
+  private waiting: unknown[] = [];
 
-  constructor(private readonly request: Request, private session: Session) {
+  constructor(private readonly request: Request, private session: Session, column: vscode.ViewColumn = vscode.ViewColumn.Active) {
     const name = session.after.topology.split('.').pop() ?? 'Topology';
     this.panel = vscode.window.createWebviewPanel(
       PANEL,
       request.base ? `${name}: ${request.baseLabel ?? request.base} ↔ now` : `${name} topology`,
-      vscode.ViewColumn.Active,
+      // A panel opened for a coding agent appears beside the chat without taking the keyboard
+      { viewColumn: column, preserveFocus: column !== vscode.ViewColumn.Active },
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.file(this.viewerDir)] },
     );
     this.panel.webview.onDidReceiveMessage(m => this.receive(m as { type?: string; file?: string; line?: number; col?: number; side?: string }));
@@ -299,6 +403,28 @@ class TopologyPanel {
 
   get active(): boolean {
     return this.panel.active;
+  }
+
+  /** Whether this panel shows the given deployment as it is now (not a comparison) */
+  shows(folder: string, topology?: string): boolean {
+    // The panel may have been opened on the project folder and the agent given the
+    // deployment's own folder, or the other way round: one inside the other is the same
+    const mine = path.resolve(this.request.folder);
+    const inside = (a: string, b: string) => a === b || a.startsWith(b + path.sep);
+    return !this.request.base && (inside(mine, folder) || inside(folder, mine))
+      && (!topology || this.session.after.topology === topology);
+  }
+
+  /** Changes the view as a coding agent asked, and brings the panel into sight */
+  command(command: unknown): void {
+    if (this.started) void this.panel.webview.postMessage({ type: 'command', command });
+    else this.waiting.push(command);
+    if (!this.panel.visible) this.panel.reveal(undefined, true);
+  }
+
+  /** What the panel shows, with the folder it was opened on */
+  screen(): object | undefined {
+    return this.state && { ...this.state, folder: this.request.folder };
   }
 
   dispose(): void {
@@ -380,10 +506,14 @@ class TopologyPanel {
     return page.replace(/<head>/, `<head>\n<!-- load ${++this.loads} -->\n<base href="${base}/">\n<meta http-equiv="Content-Security-Policy" content="${csp}">`);
   }
 
-  private receive(message: { type?: string; query?: string; file?: string; line?: number; col?: number; side?: string }): void {
+  private receive(message: { type?: string; query?: string; state?: { at?: number }; file?: string; line?: number; col?: number; side?: string }): void {
     if (message.type === 'ready') {
       const { after, before, labels, sidecar } = this.session;
       void this.panel.webview.postMessage({ type: 'session', session: { after, before, labels, sidecar } });
+      this.started = true;
+      for (const command of this.waiting.splice(0)) void this.panel.webview.postMessage({ type: 'command', command });
+    } else if (message.type === 'state') {
+      this.state = message.state;
     } else if (message.type === 'view') {
       this.viewQuery = typeof message.query === 'string' ? message.query : '';
     } else if (message.type === 'browser') {

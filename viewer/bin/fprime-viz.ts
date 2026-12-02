@@ -4,7 +4,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
 import { homedir, release, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import type { Model } from '../src/core/model.ts';
 import { summarise } from '../src/core/summary.ts';
 import { unify } from '../src/core/unified.ts';
 import { discover } from './discover.ts';
+import { runMcp, type ScreenState, type Viewer } from './mcp.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 // Two layouts: the source tree (this file in viewer/bin), and a packaged release
@@ -44,6 +45,8 @@ Usage:
   fprime-viz open <session.json>                  show a document written by "session"
   fprime-viz clean [dir] | clean --all            remove the checkout that --full keeps
       for the repository holding <dir> (default: here), or for every repository
+  fprime-viz mcp [deployment-dir]                 MCP server for coding agents: tools to
+      read the topology and to show a chosen part of it (VS Code panel or browser)
 
 A deployment directory is any directory inside an F Prime project that has been
 generated (fprime-util generate): the deployment's own directory, or the project root.
@@ -608,6 +611,16 @@ const TYPES: Record<string, string> = {
   '.json': 'application/json', '.svg': 'image/svg+xml',
 };
 
+/** The version of this tool: VERSION in a packaged release, the viewer's package otherwise */
+function toolVersion(): string {
+  try {
+    if (packaged) return readFileSync(resolve(here, '../VERSION'), 'utf8').trim();
+    return (JSON.parse(readFileSync(resolve(here, '../package.json'), 'utf8')) as { version: string }).version;
+  } catch {
+    return 'unknown';
+  }
+}
+
 /** Opens the viewer in a browser. Failing to is not an error: the address has been printed. */
 function openBrowser(url: string): void {
   // Under WSL the browser is on the Windows side
@@ -625,11 +638,42 @@ function openBrowser(url: string): void {
   attempt(0);
 }
 
-function serve(session: object, args: Args): void {
-  if (!existsSync(join(dist, 'index.html'))) die(`the viewer is not built; run "npm run build" in ${resolve(here, '..')}`);
+/**
+ * Serves the viewer and a session on this machine. `quiet` is for the MCP server, whose
+ * standard output carries protocol messages: nothing is printed, no browser is opened
+ * and a failure is reported through the returned promise instead of ending the command.
+ */
+function serve(session: object, args: Args, quiet = false): Viewer {
+  const fail = (message: string): never => {
+    if (quiet) throw new Error(message);
+    die(message);
+  };
+  if (!existsSync(join(dist, 'index.html'))) fail(`the viewer is not built; run "npm run build" in ${resolve(here, '..')}`);
   const body = JSON.stringify(session);
+  // Pages that are open listen here for changes to the view (see main.ts)
+  const pages = new Set<ServerResponse>();
+  const waiters = new Set<() => void>();
+  let state: ScreenState | undefined;
   const server = createServer((req, res) => {
     const path = decodeURIComponent((req.url ?? '/').split('?')[0]);
+    if (path === '/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+      res.write(': connected\n\n');
+      pages.add(res);
+      req.on('close', () => { pages.delete(res); if (!pages.size) state = undefined; });
+      for (const w of [...waiters]) w();
+      return;
+    }
+    if (path === '/state' && req.method === 'POST') {
+      // A page saying what it shows, for "what am I looking at?" (see mcp.ts)
+      let text = '';
+      req.on('data', d => { if (text.length < 1 << 20) text += String(d); });
+      req.on('end', () => {
+        try { state = JSON.parse(text) as ScreenState; } catch { /* not a report */ }
+        res.writeHead(204).end();
+      });
+      return;
+    }
     if (path === '/session.json') {
       res.writeHead(200, { 'content-type': TYPES['.json'], 'cache-control': 'no-store' });
       res.end(body);
@@ -644,16 +688,40 @@ function serve(session: object, args: Args): void {
     res.end(readFileSync(file));
   });
   let port = Number(args.flags.get('--port') ?? 4470);
-  server.on('error', (e: NodeJS.ErrnoException) => {
-    if (e.code === 'EADDRINUSE' && !args.flags.has('--port')) server.listen(++port, '127.0.0.1');
-    else die(e.message);
+  const url = new Promise<string>((ready, failed) => {
+    server.on('error', (e: NodeJS.ErrnoException) => {
+      if (e.code === 'EADDRINUSE' && !args.flags.has('--port')) server.listen(++port, '127.0.0.1');
+      else if (quiet) failed(e);
+      else die(e.message);
+    });
+    server.on('listening', () => {
+      const address = `http://127.0.0.1:${port}/`;
+      if (!quiet) {
+        console.log(`fprime-viz: viewer at ${address}  (Ctrl+C to stop)`);
+        if (!args.flags.has('--no-open')) openBrowser(address);
+      }
+      ready(address);
+    });
   });
-  server.on('listening', () => {
-    const url = `http://127.0.0.1:${port}/`;
-    console.log(`fprime-viz: viewer at ${url}  (Ctrl+C to stop)`);
-    if (!args.flags.has('--no-open')) openBrowser(url);
-  });
+  url.catch(() => { /* reported to whoever asked for the viewer */ });
   server.listen(port, '127.0.0.1');
+  return {
+    url,
+    push(command) {
+      for (const res of pages) res.write(`data: ${JSON.stringify(command)}\n\n`);
+      return pages.size;
+    },
+    state: () => (pages.size ? state : undefined),
+    connected(ms) {
+      if (pages.size) return Promise.resolve(true);
+      return new Promise(done => {
+        const finish = (ok: boolean) => { clearTimeout(timer); waiters.delete(arrived); done(ok); };
+        const arrived = () => finish(true);
+        const timer = setTimeout(() => finish(false), ms);
+        waiters.add(arrived);
+      });
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -738,6 +806,18 @@ function main(): void {
       // hands the diagram in its panel to a browser window, with nothing read again
       if (!a || !existsSync(a)) die('usage: fprime-viz open <session.json>');
       serve(JSON.parse(readFileSync(a, 'utf8')) as object, args);
+      break;
+    }
+    case 'mcp': {
+      // A Model Context Protocol server on standard input and output, for coding agents
+      const defaultDir = resolve(a ?? '.');
+      const passFlags = ['--build', '--fprime', '--groups'].flatMap(f => args.flags.has(f) ? [f, String(args.flags.get(f))] : []);
+      runMcp({
+        defaultDir, passFlags, version: toolVersion(),
+        self: [process.execPath, [...process.execArgv, fileURLToPath(import.meta.url)]],
+        startViewer: session => serve(session, args, true),
+        openBrowser: url => { if (!args.flags.has('--no-open')) openBrowser(url); },
+      });
       break;
     }
     case 'clean': {
