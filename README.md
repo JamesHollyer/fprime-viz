@@ -161,6 +161,46 @@ The exporter is built on JPL's FPP compiler and must match the FPP version the p
 uses. It warns on a mismatch and prints the command to rebuild it:
 `tools/build-exporter.sh --project path/to/MyProject`.
 
+## Using it from a coding agent (MCP)
+
+`fprime-viz mcp [deployment-dir]` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server. It lets an agent such as Claude Code read the topology and put the relevant part
+of it on your screen, so you can ask "show me how a fault gets from the IMU to safing" or
+"what does the component I have selected talk to?".
+
+Register it in the project's `.mcp.json` (Claude Code asks once whether to trust it):
+
+```json
+{
+  "mcpServers": {
+    "fprime-viz": {
+      "command": "tools/fprime-viz/bin/fprime-viz",
+      "args": ["mcp", "MyDeployment"]
+    }
+  }
+}
+```
+
+`command` is where this tool is (here, a clone or submodule at `tools/fprime-viz`) and the
+folder after `mcp` is the deployment used when the agent names none; a project with
+several deployments can leave it at the one used most, and the agent passes another
+folder when asked about another deployment.
+
+| Tool | What the agent gets |
+|---|---|
+| `topology_overview` | Component count, groups and subtopologies (nested), connection layers |
+| `list_components` | Instances with type, kind and group; filter by text or group |
+| `describe_component` | One instance: type, group, where it is declared, each port and what it connects to |
+| `show_topology` | Shows a diagram: chosen components and groups (a custom view), with neighbours, detail level, a selection and extra layers |
+| `current_view` | What the open diagram shows: the custom view, what is selected, detail level, layers |
+
+Where the diagram appears: in the fprime-viz panel of the VS Code window that has the
+project open, when the extension is installed there (it opens a panel beside the chat
+if there is none); otherwise in a browser window served from this machine. A diagram
+that is already open is changed in place. `current_view` also sees a panel you opened
+yourself, so you can select components in the diagram and ask about them. `--no-open`
+stops the server opening browser windows. Comparisons are not yet offered to the agent.
+
 ## Using the viewer
 
 | Action | Effect |
