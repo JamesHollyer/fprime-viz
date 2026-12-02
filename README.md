@@ -193,13 +193,23 @@ folder when asked about another deployment.
 | `describe_component` | One instance: type, group, where it is declared, each port and what it connects to |
 | `show_topology` | Shows a diagram: chosen components and groups (a custom view), with neighbours, detail level, a selection and extra layers |
 | `current_view` | What the open diagram shows: the custom view, what is selected, detail level, layers |
+| `show_changes` | What changed between two git revisions, as a list and as the comparison diagram: one commit, a branch or pull request against where it left its target branch, or any revision against the files as they are |
 
 Where the diagram appears: in the fprime-viz panel of the VS Code window that has the
 project open, when the extension is installed there (it opens a panel beside the chat
 if there is none); otherwise in a browser window served from this machine. A diagram
 that is already open is changed in place. `current_view` also sees a panel you opened
 yourself, so you can select components in the diagram and ask about them. `--no-open`
-stops the server opening browser windows. Comparisons are not yet offered to the agent.
+stops the server opening browser windows.
+
+"Show me what this commit changed" and "show me what this pull request changes" go
+through `show_changes`. The agent finds the commit or branch names with git, and for a
+pull request compares its branch with the point where it left the target branch, so
+later work on the target does not show up as changes. Only the topology is compared
+(instances, ports, connections). When the build generates FPP files, or modules were
+added or moved, the quick comparison can fail; the agent is then told to ask again with
+`generate`, which checks each revision out and runs `fprime-util generate` there (as
+`--full` does; minutes the first time).
 
 ## Using the viewer
 
