@@ -34,6 +34,10 @@ export interface ViewCommand {
   showLayers?: string[];
   /** Full name of an instance to select and frame */
   select?: string;
+  /** In a comparison: draw only what changed, or everything again */
+  onlyChanges?: boolean;
+  /** In a comparison: which side to draw */
+  side?: Side;
 }
 
 /** Thresholds for the automatic detail level */
@@ -1255,6 +1259,11 @@ export class App {
   /** Applies a request from outside the page; parts it leaves out stay as they are */
   command(c: ViewCommand): void {
     if (c.detail && ['auto', 'groups', 'components', 'ports'].includes(c.detail)) this.applyMode(c.detail, 1);
+    if (this.u.isDiff && c.side && ['before', 'unified', 'after'].includes(c.side)) this.setSide(c.side, false);
+    if (this.u.isDiff && typeof c.onlyChanges === 'boolean') {
+      this.state.changesOnly = c.onlyChanges;
+      $<HTMLInputElement>('only').checked = c.onlyChanges;
+    }
     let layers = false;
     for (const name of c.showLayers ?? []) layers = this.state.hiddenLayers.delete(name) || layers;
     if (layers) this.renderLayersTab();

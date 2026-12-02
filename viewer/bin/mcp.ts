@@ -6,8 +6,8 @@
 // shown in the VS Code panel when the fprime-viz extension is running in a window that
 // has the project open, and in a browser window otherwise.
 
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -16,6 +16,7 @@ import type { Group, GroupTree, Sidecar } from '../src/core/groups.ts';
 import { allInstances, ancestors, buildGroups } from '../src/core/groups.ts';
 import type { MEndpoint, Model } from '../src/core/model.ts';
 import type { UInstance, Unified } from '../src/core/unified.ts';
+import { summarise } from '../src/core/summary.ts';
 import { unify } from '../src/core/unified.ts';
 
 /** A local viewer started by this server (see serve in fprime-viz.ts) */
@@ -65,8 +66,20 @@ export interface McpContext {
 
 interface Session {
   after: Model;
+  before?: Model;
+  labels?: { before?: string; after?: string };
   sidecar?: Sidecar;
   choose?: string[];
+}
+
+/** Two revisions to compare; `head` left out means the files as they are now */
+interface Revisions {
+  base: string;
+  head?: string;
+  /** How the older side is named to the user */
+  baseLabel: string;
+  /** Check each revision out and generate it, when the quick way does not work */
+  generate?: boolean;
 }
 
 interface Loaded {
@@ -79,6 +92,10 @@ interface Loaded {
   /** Layers that are hidden until asked for: scheduling and the pattern connections */
   hidden: Set<string>;
   viewer?: Viewer;
+  /** Set when this is a comparison of two revisions */
+  revisions?: Revisions;
+  /** Tells one diagram from another: the topology, and the revisions of a comparison */
+  key: string;
 }
 
 /** What a tool call may say about which topology it means */
@@ -139,6 +156,24 @@ const TOOLS = [
     },
   },
   {
+    name: 'show_changes',
+    description: 'Compares the topology between two git revisions: reports the components and connections added, removed and changed, and shows the comparison diagram to the user. Use it for "what did this commit change", "what does this branch or pull request change" or "what have I changed". Give exactly one of commit, since or base. For a pull request, pass the target branch as "since" and the pull request\'s branch as "head" (leave "head" out when that branch is checked out; uncommitted changes are then included). Find branch names and commit ids with git first if the user did not give them. Only topology changes are reported (instances, ports, connections), not changes inside component implementations.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...TARGET,
+        commit: { type: 'string', description: 'A commit: compares it with its parent, showing what that one commit changed.' },
+        since: { type: 'string', description: 'A branch (for example dev or origin/dev): compares with the point where "head" left it, showing what the branch or pull request changes regardless of what has happened on that branch since.' },
+        base: { type: 'string', description: 'Any older revision to compare with (commit, tag or branch), taken exactly as given.' },
+        head: { type: 'string', description: 'The newer revision, for "since" and "base". Left out: the files as they are now.' },
+        show: { type: 'boolean', description: 'Show the comparison diagram to the user (default true). False only returns the list of changes.' },
+        only_changes: { type: 'boolean', description: 'Draw only the parts that changed (default true); false draws the whole topology with the changes marked.' },
+        generate: { type: 'boolean', description: 'Check each revision out and run "fprime-util generate" there. Slow (minutes); use only after a call without it said the quick comparison did not work.' },
+        where: { type: 'string', enum: ['auto', 'browser'], description: '"browser" forces a browser window even when a VS Code panel is available.' },
+      },
+    },
+  },
+  {
     name: 'current_view',
     description: 'What the user is looking at in the topology diagram right now: which components are shown (a custom view or the whole system), what is selected, the detail level and the connection layers that are on. Call this when the user refers to "this", "these components", "what I have selected" or "what is on screen", before answering. Takes no arguments.',
     inputSchema: { type: 'object', properties: {} },
@@ -182,17 +217,29 @@ export function runMcp(ctx: McpContext): void {
     child.on('close', code => done({ code: code ?? 1, stderr }));
   });
 
-  const load = async (t: Target): Promise<Loaded> => {
+  const load = async (t: Target, revisions?: Revisions): Promise<Loaded> => {
     const dir = resolve(t.deployment_dir ?? ctx.defaultDir);
     if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new ToolError(`${dir} is not a folder. Give deployment_dir: the deployment folder of a generated F Prime project.`);
-    const key = `${dir}\n${t.deployment ?? ''}`;
+    const key = `${dir}\n${t.deployment ?? ''}\n${revisions ? `${revisions.base}..${revisions.head ?? ''}` : ''}`;
     const had = loaded.get(key);
-    if (had && !t.reload) return had;
+    // A comparison with the files as they are now is read again each time: they change
+    if (had && !t.reload && !(revisions && !revisions.head)) return had;
     const out = join(mkdtempSync(join(tmpdir(), 'fprime-viz-mcp-')), 'session.json');
     const args = ['session', dir, '-o', out, ...ctx.passFlags];
     if (t.deployment) args.push('--deployment', t.deployment);
+    if (revisions) {
+      args.push('--base', revisions.base);
+      if (revisions.head) args.push('--head', revisions.head);
+      if (revisions.generate) args.push('--full');
+    }
     const result = await run(args);
     const said = result.stderr.replace(/^fprime-viz: /gm, '').trim();
+    if (result.code === 3 && revisions && !revisions.generate) {
+      throw new ToolError('The quick comparison did not work for these revisions, which happens when modules or generated FPP files were added, removed or moved between them.\n'
+        + 'Call show_changes again with "generate": true. Each revision is then checked out in a folder of its own and "fprime-util generate" is run there, '
+        + 'which can take several minutes the first time; tell the user before doing so.\n\n'
+        + `Details:\n${said.split('\n').slice(0, 12).join('\n')}`);
+    }
     if (result.code !== 0 || !existsSync(out)) {
       throw new ToolError(`Could not read the topology in ${dir}:\n${said || 'no reason given'}\n`
         + 'The folder must be a deployment of an F Prime project on which "fprime-util generate" has been run.');
@@ -202,17 +249,23 @@ export function runMcp(ctx: McpContext): void {
       rmSync(out, { force: true });
       throw new ToolError(`${dir} holds several deployments: ${session.choose.join(', ')}. Pass one of them as "deployment".`);
     }
-    const u = unify(session.after);
+    if (revisions && session.labels) session.labels.before = revisions.baseLabel;
+    const u = unify(session.after, session.before);
     const hidden = new Set(u.layers.filter(l => l.kind !== 'graph').map(l => l.name));
     for (const name of session.sidecar?.layers?.hidden ?? []) hidden.add(name);
     for (const name of session.sidecar?.layers?.shown ?? []) hidden.delete(name);
     const entry: Loaded = {
       dir, session, sessionFile: out, u, tree: buildGroups(u, session.sidecar),
-      instances: new Map(u.instances.map(i => [i.name, i])), hidden,
+      instances: new Map(u.instances.map(i => [i.name, i])), hidden, revisions,
+      key: `${session.after.topology}|${revisions ? `${revisions.base}..${revisions.head ?? 'now'}` : ''}`,
     };
+    if (revisions) writeSession(entry);
     loaded.set(key, entry);
     return entry;
   };
+
+  /** The model file handed to the editor carries the labels shown to the user */
+  const writeSession = (l: Loaded) => { writeFileSync(l.sessionFile, JSON.stringify(l.session)); };
 
   /** The instance a name means: the full name, or a short name that only one has */
   const instance = (l: Loaded, name: string): UInstance => {
@@ -424,10 +477,28 @@ export function runMcp(ctx: McpContext): void {
       : names.size ? (names.size <= 12 ? 'ports' : 'components') : 'auto';
     const command = { view: names.size ? [...names].sort() : null, detail, showLayers: layers, select };
 
+    const where = await deliver(l, command, a.where);
+    const what = names.size
+      ? `${names.size} of ${l.u.instances.length} components${a.include_neighbours ? ` (${chosen} chosen, ${names.size - chosen} neighbours)` : ''}: ${[...names].sort().join(', ')}`
+      : `the whole topology (${l.u.instances.length} components)`;
+    return [
+      `Shown in ${where}.`,
+      `View: ${what}.`,
+      `Detail: ${detail}.${layers.length ? ` Extra layers on: ${layers.join(', ')}.` : ''}${select ? ` Selected: ${select}.` : ''}`,
+      names.size ? 'A dashed mark on a component counts its connections to components left out of this view.' : '',
+    ].filter(Boolean).join('\n');
+  };
+
+  /** Puts a diagram on screen with a view applied; returns where it went */
+  const deliver = async (l: Loaded, command: object, target?: string): Promise<string> => {
     let where = '';
-    if (a.where !== 'browser') {
+    if (target !== 'browser') {
       for (const e of editors(l.dir)) {
-        if (await askEditor(e, { folder: l.dir, deployment: l.session.after.topology, sessionFile: l.sessionFile, command })) {
+        const sent = {
+          folder: l.dir, deployment: l.session.after.topology, sessionFile: l.sessionFile, command,
+          key: l.key, base: l.revisions?.base, baseLabel: l.revisions?.baseLabel, head: l.revisions?.head,
+        };
+        if (await askEditor(e, sent)) {
           where = 'the fprime-viz panel in VS Code';
           break;
         }
@@ -451,20 +522,68 @@ export function runMcp(ctx: McpContext): void {
         where = up ? `a browser window at ${url}` : `a browser window at ${url} (the page did not report back; if no window opened, open that address and ask again)`;
       }
     }
-    const what = names.size
-      ? `${names.size} of ${l.u.instances.length} components${a.include_neighbours ? ` (${chosen} chosen, ${names.size - chosen} neighbours)` : ''}: ${[...names].sort().join(', ')}`
-      : `the whole topology (${l.u.instances.length} components)`;
-    return [
-      `Shown in ${where}.`,
-      `View: ${what}.`,
-      `Detail: ${detail}.${layers.length ? ` Extra layers on: ${layers.join(', ')}.` : ''}${select ? ` Selected: ${select}.` : ''}`,
-      names.size ? 'A dashed mark on a component counts its connections to components left out of this view.' : '',
-    ].filter(Boolean).join('\n');
+    return where;
+  };
+
+  /** Runs git in the deployment's repository */
+  const git = (dir: string, ...argv: string[]): string => {
+    try {
+      return execFileSync('git', ['-C', dir, ...argv], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    } catch (e) {
+      const said = String((e as { stderr?: unknown }).stderr ?? '').trim().split('\n')[0];
+      throw new ToolError(`git ${argv.join(' ')} failed in ${dir}${said ? `: ${said}` : ''}`);
+    }
+  };
+
+  const showChanges = async (a: Target & {
+    commit?: string; base?: string; since?: string; head?: string;
+    show?: boolean; only_changes?: boolean; generate?: boolean; where?: string;
+  }): Promise<string> => {
+    const dir = resolve(a.deployment_dir ?? ctx.defaultDir);
+    if (!existsSync(dir)) throw new ToolError(`${dir} is not a folder.`);
+    const given = [a.commit, a.base, a.since].filter(Boolean).length;
+    if (given !== 1) throw new ToolError('Give exactly one of: "commit" (what one commit changed), "since" (what a branch changed since it left another branch) or "base" (an older revision to compare with).');
+    const sha = (ref: string) => {
+      try { return git(dir, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`); } catch {
+        throw new ToolError(`The repository holding ${dir} has no revision "${ref}". Check the name with git (a remote branch is written origin/name).`);
+      }
+    };
+    const name = (ref: string) => `${ref.length >= 40 ? ref.slice(0, 9) : ref}`;
+    let revisions: Revisions;
+    if (a.commit) {
+      const commit = sha(a.commit);
+      const parent = git(dir, 'rev-parse', '--verify', '--quiet', `${commit}^`);
+      revisions = { base: parent, head: commit, baseLabel: `before ${name(a.commit)}` };
+    } else if (a.since) {
+      const point = git(dir, 'merge-base', a.head ?? 'HEAD', a.since);
+      revisions = { base: point, head: a.head, baseLabel: `where ${a.head ?? 'this branch'} left ${a.since} (${point.slice(0, 9)})` };
+    } else {
+      revisions = { base: sha(a.base!), head: a.head, baseLabel: name(a.base!) };
+    }
+    revisions.generate = a.generate;
+    const l = await load(a, revisions);
+    if (a.commit && l.session.labels) { l.session.labels.after = name(a.commit); writeSession(l); }
+    const labels = l.session.labels;
+    const loud = l.u.changes.filter(c => !c.quiet);
+    const lines: string[] = [];
+    if (a.show !== false && loud.length) {
+      // Start on the changed parts; the user can untick "Only changes" for the rest
+      // With few enough of them, the changed components themselves are drawn, not their groups
+      const touched = new Set(loud.flatMap(c => c.instances)).size;
+      const detail = a.only_changes !== false && touched <= 30 ? 'components' : 'auto';
+      const where = await deliver(l, { onlyChanges: a.only_changes !== false, side: 'unified', detail, view: null }, a.where);
+      lines.push(`The comparison is shown in ${where}: added parts in green, removed in red, changed in amber${a.only_changes !== false ? ', with only the changed parts drawn' : ''}.`, '');
+    } else if (a.show !== false) {
+      lines.push('Nothing to show: the topology is the same on both sides.', '');
+    }
+    lines.push(summarise(l.u, labels));
+    if (!revisions.head) lines.push('The newer side is the files as they are now, including changes not yet committed.');
+    return lines.join('\n');
   };
 
   const tools: Record<string, (args: never) => Promise<string>> = {
     topology_overview: overview, list_components: listComponents, describe_component: describe, show_topology: show,
-    current_view: currentView,
+    current_view: currentView, show_changes: showChanges,
   };
 
   // ---------------------------------------------------------------------------

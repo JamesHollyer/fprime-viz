@@ -36,6 +36,8 @@ Usage:
   fprime-viz diff --since <branch> [deployment-dir] [--groups file]
       compare against the point where the current branch left <branch>: what this
       branch changes, whatever has happened on <branch> since
+      Add --head <git-ref> to either form to compare two revisions with each other
+      (what a commit or a branch changed) instead of with the files as they are now.
       Add --full when the quick comparison fails or the build generates FPP files:
       the revision is checked out in a folder of its own and "fprime-util generate"
       is run there. Slow the first time; the folder is kept and reused.
@@ -73,7 +75,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const positional: string[] = [], flags = new Map<string, string | true>();
-  const valued = new Set(['--groups', '--port', '--fprime', '--base', '--since', '--build', '--deployment', '--generate-command', '-o']);
+  const valued = new Set(['--groups', '--port', '--fprime', '--base', '--since', '--head', '--build', '--deployment', '--generate-command', '-o']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (valued.has(a)) flags.set(a, argv[++i] ?? '');
@@ -592,9 +594,9 @@ function baseRevision(args: Args, project: string): { ref: string; label: string
   if (since) {
     let point: string;
     try {
-      point = git(resolve(project), 'merge-base', 'HEAD', since).trim();
+      point = git(resolve(project), 'merge-base', (args.flags.get('--head') as string | undefined) ?? 'HEAD', since).trim();
     } catch {
-      die(`could not find where the current branch left "${since}" (is ${project} in a git repository that has that branch?)`);
+      die(`could not find where ${args.flags.has('--head') ? `"${args.flags.get('--head')}"` : 'the current branch'} left "${since}" (is ${project} in a git repository that has both?)`);
     }
     return { ref: point, label: `branch point with ${since} (${point.slice(0, 9)})` };
   }
@@ -751,7 +753,14 @@ function main(): void {
         before = inputs?.buildDir
           ? loadModelAtRevision(project, base.ref, inputs, args)
           : loadModel(atRevision(project, base.ref), args).model;
-        labels = { before: base.label, after: 'working tree' };
+        // --head: the newer side is a revision too, instead of the files as they are now
+        const head = args.flags.get('--head') as string | undefined;
+        if (head) {
+          after = inputs?.buildDir
+            ? loadModelAtRevision(project, head, inputs, args)
+            : loadModel(atRevision(project, head), args).model;
+        }
+        labels = { before: base.label, after: head ?? 'working tree' };
       } else {
         if (!a || !b) die(`usage: fprime-viz ${command} <before> <after>`);
         before = loadModel(a, args).model;
@@ -785,19 +794,26 @@ function main(): void {
         emit({ choose: models.map(f => (JSON.parse(readFileSync(f, 'utf8')) as Model).topology) });
         break;
       }
-      const after = chooseModel(models, project, args);
+      let after = chooseModel(models, project, args);
       const base = baseRevision(args, project);
-      const baseRoots: string[] = [];
+      const baseRoots: string[] = [], headRoots: string[] = [];
       let before: Model | undefined;
+      const head = base ? args.flags.get('--head') as string | undefined : undefined;
       if (base) {
         before = inputs.buildDir
           ? loadModelAtRevision(project, base.ref, inputs, args, baseRoots)
           : loadModel(atRevision(project, base.ref), args).model;
+        // The older side is read first: with --full both sides use the one kept checkout
+        if (head) {
+          after = inputs.buildDir
+            ? loadModelAtRevision(project, head, inputs, args, headRoots)
+            : loadModel(atRevision(project, head), args).model;
+        }
       }
       emit({
-        after, before, labels: base ? { before: base.label, after: 'working tree' } : undefined,
+        after, before, labels: base ? { before: base.label, after: head ?? 'working tree' } : undefined,
         sidecar: loadSidecar(args, after, project, inputs),
-        roots: inputs.roots, baseRoots: baseRoots.length ? baseRoots : undefined, projectRoot: inputs.projectRoot,
+        roots: headRoots.length ? headRoots : inputs.roots, baseRoots: baseRoots.length ? baseRoots : undefined, projectRoot: inputs.projectRoot,
       });
       break;
     }
@@ -811,7 +827,7 @@ function main(): void {
     case 'mcp': {
       // A Model Context Protocol server on standard input and output, for coding agents
       const defaultDir = resolve(a ?? '.');
-      const passFlags = ['--build', '--fprime', '--groups'].flatMap(f => args.flags.has(f) ? [f, String(args.flags.get(f))] : []);
+      const passFlags = ['--build', '--fprime', '--groups', '--generate-command'].flatMap(f => args.flags.has(f) ? [f, String(args.flags.get(f))] : []);
       runMcp({
         defaultDir, passFlags, version: toolVersion(),
         self: [process.execPath, [...process.execArgv, fileURLToPath(import.meta.url)]],

@@ -34,6 +34,8 @@ interface Request {
   deployment?: string;
   /** Compare against a checkout of the revision generated for the purpose */
   full?: boolean;
+  /** The newer side of a comparison, when that is a revision too and not the files as they are */
+  head?: string;
 }
 
 const PANEL = 'fprimeViz.topology';
@@ -147,17 +149,32 @@ interface AgentRequest {
   /** The model the MCP server already read, as written by "fprime-viz session" */
   sessionFile?: string;
   command: unknown;
+  /** Tells diagrams apart: a comparison of two revisions is not the plain topology */
+  key?: string;
+  /** For a comparison: the revisions, and how the older one is named to the user */
+  base?: string;
+  baseLabel?: string;
+  head?: string;
 }
 
 /** Shows a view chosen by a coding agent: in the panel that has that topology, else in a new one */
 function showForAgent(request: AgentRequest): void {
   const folder = path.resolve(request.folder);
-  let panel = [...panels].find(p => p.shows(folder, request.deployment));
-  if (!panel) {
+  let panel = [...panels].find(p => (request.key !== undefined && p.agentKey === request.key) || (!request.base && p.shows(folder, request.deployment)));
+  const model = () => {
     if (!request.sessionFile || !fs.existsSync(request.sessionFile)) throw new Error('no panel shows that topology and no model was sent');
-    const session = JSON.parse(fs.readFileSync(request.sessionFile, 'utf8')) as Session;
-    panel = new TopologyPanel({ folder, deployment: session.after.topology }, session, vscode.ViewColumn.Beside);
+    return JSON.parse(fs.readFileSync(request.sessionFile, 'utf8')) as Session;
+  };
+  if (!panel) {
+    const session = model();
+    panel = new TopologyPanel(
+      { folder, deployment: session.after.topology, base: request.base, baseLabel: request.baseLabel, head: request.head },
+      session, vscode.ViewColumn.Beside);
+    panel.agentKey = request.key;
     panels.add(panel);
+  } else if (request.base && !request.head) {
+    // A comparison with the files as they are now: the agent has just read them again
+    panel.replace(model());
   }
   panel.command(request.command);
 }
@@ -323,6 +340,7 @@ async function loadSession(request: Request): Promise<Session | undefined> {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fprime-viz-vscode-')), 'session.json');
   const args = ['session', request.folder, '-o', out];
   if (request.base) args.push('--base', request.base);
+  if (request.base && request.head) args.push('--head', request.head);
   if (request.deployment) args.push('--deployment', request.deployment);
   const platform = vscode.workspace.getConfiguration('fprimeViz', vscode.Uri.file(request.folder)).get<string>('buildPlatform')?.trim();
   if (platform) args.push('--build', platform);
@@ -386,12 +404,14 @@ class TopologyPanel {
   private started = false;
   /** Requests from a coding agent that arrived before the page was up */
   private waiting: unknown[] = [];
+  /** Set on a panel opened for a coding agent: which diagram it asked for */
+  agentKey?: string;
 
   constructor(private readonly request: Request, private session: Session, column: vscode.ViewColumn = vscode.ViewColumn.Active) {
     const name = session.after.topology.split('.').pop() ?? 'Topology';
     this.panel = vscode.window.createWebviewPanel(
       PANEL,
-      request.base ? `${name}: ${request.baseLabel ?? request.base} ↔ now` : `${name} topology`,
+      request.base ? `${name}: ${request.baseLabel ?? request.base} ↔ ${session.labels?.after && request.head ? session.labels.after : 'now'}` : `${name} topology`,
       // A panel opened for a coding agent appears beside the chat without taking the keyboard
       { viewColumn: column, preserveFocus: column !== vscode.ViewColumn.Active },
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.file(this.viewerDir)] },
@@ -413,6 +433,14 @@ class TopologyPanel {
     const inside = (a: string, b: string) => a === b || a.startsWith(b + path.sep);
     return !this.request.base && (inside(mine, folder) || inside(folder, mine))
       && (!topology || this.session.after.topology === topology);
+  }
+
+  /** Shows another reading of the same thing: the page loads again with the new model */
+  replace(session: Session): void {
+    this.session = session;
+    this.started = false;
+    this.stopViewer();
+    this.panel.webview.html = this.html();
   }
 
   /** Changes the view as a coding agent asked, and brings the panel into sight */

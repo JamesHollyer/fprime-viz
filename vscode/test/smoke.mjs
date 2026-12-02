@@ -195,7 +195,15 @@ if (gitDeployment && needsFull) {
   assert.equal(fresh.show.preserveFocus, true);
   fresh.receive({ type: 'ready' });
   assert.deepEqual(fresh.posted.map(m => m.type), ['session', 'command'], 'the view follows the model once the page is up');
-  console.log('agent: view shown in the open panel, and in a new one');
+  // A comparison is a diagram of its own, found again by its key
+  const compare = { folder: deployment, deployment: session.after.topology, sessionFile: other, key: 'K|a..b', base: 'a', baseLabel: 'before a', head: 'b', command: { onlyChanges: true } };
+  res = await fetch(`${at}/show`, { method: 'POST', headers, body: JSON.stringify(compare) });
+  assert.equal(res.status, 200);
+  assert.equal(seen.panels.length, count + 2, 'a comparison does not reuse the plain panel');
+  assert.match(seen.panels.at(-1).title, /before a/);
+  res = await fetch(`${at}/show`, { method: 'POST', headers, body: JSON.stringify(compare) });
+  assert.equal(seen.panels.length, count + 2, 'the same comparison goes to its panel');
+  console.log('agent: view shown in the open panel, and in a new one; comparison in a panel of its own');
 
   // The same through the real MCP server
   const mcp = spawn(process.execPath, [join(here, '../tool/lib/cli.mjs'), 'mcp', deployment, '--no-open'], { stdio: ['pipe', 'pipe', 'inherit'] });
