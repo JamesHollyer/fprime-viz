@@ -24,6 +24,8 @@ export interface DiagramEvents {
   onOpen(nodeId: string): void;
   /** Shift-click on a component or group: add it to the selection, or take it out */
   onPick?(nodeId: string): void;
+  /** A component or group was dragged to a new place */
+  onArrange?(): void;
   /** Ctrl- or Cmd-click: show where the thing is declared */
   onSource?(sel: Selection): void;
   /** Fired when a zoom or pan gesture settles */
@@ -77,6 +79,86 @@ function midpoint(pts: Point[]): Point {
     left -= seg;
   }
   return pts[0] ?? { x: 0, y: 0 };
+}
+
+type Side4 = 'left' | 'right' | 'top' | 'bottom';
+
+/** One end of a line that follows a dragged node: where it meets the node, and which way it leaves */
+interface End {
+  node: string;
+  dx: number;
+  dy: number;
+  side: Side4;
+}
+
+/** What a drag of a component or group needs to know, worked out when it starts */
+interface Move {
+  node: VNode;
+  /** The node and everything inside it, with where each was */
+  moved: Map<string, Box>;
+  /** The open groups around it, nearest first, with where each was and the space each
+   *  keeps between its frame and what it holds */
+  around: { node: VNode; start: Box; margin: { left: number; top: number; right: number; bottom: number } }[];
+  /** Lines with one end on something that moves */
+  follow: { edge: VEdge; a: End; b: End }[];
+  /** Lines wholly inside what moves, with their routes at the start */
+  carried: { edge: VEdge; start: Point[] }[];
+  dx: number;
+  dy: number;
+}
+
+/** Space kept between a group's frame and what it holds */
+const FRAME = { side: 18, top: SIZES.groupTitle + 8, bottom: 18 };
+/** Space kept between a group's frame and its neighbours */
+const WALL = 6;
+
+function overlaps(a: Box, b: Box, gap = 0): boolean {
+  return a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+}
+
+/** Which edge of a box a point on its outline belongs to */
+function sideOf(p: Point, b: Box): Side4 {
+  const d: [number, Side4][] = [
+    [Math.abs(p.x - b.x), 'left'], [Math.abs(p.x - (b.x + b.w)), 'right'],
+    [Math.abs(p.y - b.y), 'top'], [Math.abs(p.y - (b.y + b.h)), 'bottom'],
+  ];
+  return d.sort((x, y) => x[0] - y[0])[0][1];
+}
+
+function distanceTo(p: Point, b: Box): number {
+  return Math.hypot(Math.max(b.x - p.x, 0, p.x - (b.x + b.w)), Math.max(b.y - p.y, 0, p.y - (b.y + b.h)));
+}
+
+const OUT: Record<Side4, Point> = { left: { x: -1, y: 0 }, right: { x: 1, y: 0 }, top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 } };
+
+/**
+ * A right-angled line between two nodes, for lines that follow a dragged node. The
+ * layout engine routes around everything; this only leaves each node squarely on the
+ * side the line was attached to, which is enough while arranging by hand.
+ */
+function routeBetween(pa: Point, sa: Side4, boxA: Box, pb: Point, sb: Side4, boxB: Box): Point[] {
+  const stub = 14;
+  const a1 = { x: pa.x + OUT[sa].x * stub, y: pa.y + OUT[sa].y * stub };
+  const b1 = { x: pb.x + OUT[sb].x * stub, y: pb.y + OUT[sb].y * stub };
+  const horizontal = (s: Side4) => s === 'left' || s === 'right';
+  let pts: Point[];
+  if (horizontal(sa) && horizontal(sb)) {
+    const facing = sa !== sb && (sa === 'right' ? a1.x <= b1.x : a1.x >= b1.x);
+    if (facing) {
+      const mx = (a1.x + b1.x) / 2;
+      pts = [pa, { x: mx, y: pa.y }, { x: mx, y: pb.y }, pb];
+    } else {
+      // Around: between the two when there is room, otherwise underneath both
+      const between = boxA.y + boxA.h + 8 < boxB.y ? (boxA.y + boxA.h + boxB.y) / 2
+        : boxB.y + boxB.h + 8 < boxA.y ? (boxB.y + boxB.h + boxA.y) / 2
+        : Math.max(boxA.y + boxA.h, boxB.y + boxB.h) + 16;
+      pts = [pa, a1, { x: a1.x, y: between }, { x: b1.x, y: between }, b1, pb];
+    }
+  } else {
+    const corner = horizontal(sa) ? { x: b1.x, y: a1.y } : { x: a1.x, y: b1.y };
+    pts = [pa, a1, corner, b1, pb];
+  }
+  return pts.filter((p, i) => i === 0 || Math.abs(p.x - pts[i - 1].x) > 0.01 || Math.abs(p.y - pts[i - 1].y) > 0.01);
 }
 
 export class Diagram {
@@ -209,7 +291,7 @@ export class Diagram {
       seen.add(n.id);
       const box = layout.boxes.get(n.id)!;
       const open = n.kind === 'group' && !n.collapsed;
-      const signature = `${n.kind}|${n.collapsed}|${n.level}|${box.w}|${box.h}|${n.status}|${n.label}|${n.sublabel}|${n.ports.map(p => p.name + p.edge[0]).join(',')}|${JSON.stringify(n.badge)}|${n.outside}|${n.ports.map(p => p.outside).join(',')}`;
+      const signature = Diagram.signature(n, box);
       let g = this.nodeEls.get(n.id);
       const layer = open ? this.groupLayer : this.nodeLayer;
       if (!g || g.dataset.signature !== signature || g.parentNode !== layer) {
@@ -248,6 +330,162 @@ export class Diagram {
       this.edgeLayer.append(g);
     }
     this.applySelection();
+  }
+
+  /** Changes when a node has to be drawn again */
+  private static signature(n: VNode, box: Box): string {
+    return `${n.kind}|${n.collapsed}|${n.level}|${box.w}|${box.h}|${n.status}|${n.label}|${n.sublabel}|${n.ports.map(p => p.name + p.edge[0]).join(',')}|${JSON.stringify(n.badge)}|${n.outside}|${n.ports.map(p => p.outside).join(',')}`;
+  }
+
+  // -------------------------------------------------------------------------
+  // Arranging by hand: dragging a component or group
+  // -------------------------------------------------------------------------
+
+  /** Whether a press on this element starts a drag of a node, and of which */
+  private draggable(target: Element | null): VNode | undefined {
+    if (!this.graph || !target || target.closest('g.edge')) return undefined;
+    const g = target.closest<SVGGElement>('g.node');
+    const node = g && this.graph.nodes.get(g.dataset.id!);
+    if (!node || !node.parent) return undefined;
+    // An open group is moved by its title; a press inside it pans, as on empty space
+    if (node.kind === 'group' && !node.collapsed && !target.closest('.title-hit, .title-row')) return undefined;
+    return node;
+  }
+
+  private startMove(node: VNode): Move | undefined {
+    const { graph, layout } = this;
+    if (!graph || !layout) return undefined;
+    const moved = new Map<string, Box>();
+    const collect = (n: VNode) => { moved.set(n.id, { ...layout.boxes.get(n.id)! }); n.children.forEach(collect); };
+    collect(node);
+    const around: Move['around'] = [];
+    for (let a = node.parent; a; a = a.parent) {
+      // The frame keeps the space it has now around its contents, so nothing jumps when
+      // the drag starts, and it shrinks back when the node is brought back in
+      const start = { ...layout.boxes.get(a.id)! };
+      const inside = a.children.map(c => layout.boxes.get(c.id)!);
+      const margin = {
+        left: Math.max(FRAME.side, Math.min(...inside.map(b => b.x)) - start.x),
+        top: Math.max(FRAME.top, Math.min(...inside.map(b => b.y)) - start.y),
+        right: Math.max(FRAME.side, start.x + start.w - Math.max(...inside.map(b => b.x + b.w))),
+        bottom: Math.max(FRAME.bottom, start.y + start.h - Math.max(...inside.map(b => b.y + b.h))),
+      };
+      around.push({ node: a, start, margin });
+    }
+    const follow: Move['follow'] = [], carried: Move['carried'] = [];
+    for (const edge of graph.edges) {
+      const from = moved.has(edge.from.node), to = moved.has(edge.to.node);
+      const pts = layout.routes.get(edge.id);
+      if ((!from && !to) || !pts || pts.length < 2) continue;
+      if (from && to) { carried.push({ edge, start: pts.map(p => ({ ...p })) }); continue; }
+      // Each end is taken to belong to the node it lies on
+      const boxes = [layout.boxes.get(edge.from.node)!, layout.boxes.get(edge.to.node)!];
+      const first = pts[0], last = pts[pts.length - 1];
+      const straight = distanceTo(first, boxes[0]) + distanceTo(last, boxes[1]) <= distanceTo(first, boxes[1]) + distanceTo(last, boxes[0]);
+      const end = (p: Point, id: string, box: Box): End => ({ node: id, dx: p.x - box.x, dy: p.y - box.y, side: sideOf(p, box) });
+      follow.push({
+        edge,
+        a: end(first, straight ? edge.from.node : edge.to.node, straight ? boxes[0] : boxes[1]),
+        b: end(last, straight ? edge.to.node : edge.from.node, straight ? boxes[1] : boxes[0]),
+      });
+    }
+    return { node, moved, around, follow, carried, dx: 0, dy: 0 };
+  }
+
+  /**
+   * Where the groups around the dragged node end up if it is moved by (dx, dy): each
+   * is as large as what it holds needs, so it grows as the node is dragged outwards. Undefined when a frame would run into a
+   * neighbour, which is what stops the drag like a wall.
+   */
+  private grown(m: Move, dx: number, dy: number): Box[] | undefined {
+    const layout = this.layout!;
+    const start = m.moved.get(m.node.id)!;
+    let inner: Box = { ...start, x: start.x + dx, y: start.y + dy };
+    const blocked = (who: VNode, now: Box, was: Box, frame: boolean) => {
+      for (const s of who.parent?.children ?? []) {
+        if (s === who) continue;
+        // Loose components may overlap each other; a group's frame may not overlap anything
+        if (!frame && !(s.kind === 'group' && !s.collapsed)) continue;
+        const box = layout.boxes.get(s.id)!;
+        if (overlaps(now, box, WALL) && !overlaps(was, box, WALL)) return true;
+      }
+      return false;
+    };
+    if (blocked(m.node, inner, start, m.node.kind === 'group' && !m.node.collapsed)) return undefined;
+    const out: Box[] = [];
+    let child = m.node;
+    for (const a of m.around) {
+      const inside = a.node.children.map(c => (c === child ? inner : layout.boxes.get(c.id)!));
+      const x = Math.min(...inside.map(b => b.x)) - a.margin.left, y = Math.min(...inside.map(b => b.y)) - a.margin.top;
+      const r = Math.max(...inside.map(b => b.x + b.w)) + a.margin.right, b = Math.max(...inside.map(b => b.y + b.h)) + a.margin.bottom;
+      const box = { x, y, w: r - x, h: b - y };
+      child = a.node;
+      const same = box.x === a.start.x && box.y === a.start.y && box.w === a.start.w && box.h === a.start.h;
+      if (!same && blocked(a.node, box, a.start, true)) return undefined;
+      out.push(box);
+      inner = box;
+    }
+    return out;
+  }
+
+  /** Moves the dragged node by (dx, dy) from where the drag started, as far as the walls allow */
+  private moveTo(m: Move, dx: number, dy: number): void {
+    const layout = this.layout!;
+    let frames = this.grown(m, dx, dy);
+    if (!frames) {
+      // A wall is in the way: go as far as it allows, sideways first and then up or
+      // down, so that the node stops against the wall and still slides along it
+      const reach = (fits: (v: number) => boolean, from: number, to: number) => {
+        if (fits(to)) return to;
+        let ok = from, bad = to;
+        for (let i = 0; i < 10; i++) { const mid = (ok + bad) / 2; if (fits(mid)) ok = mid; else bad = mid; }
+        return ok;
+      };
+      dx = reach(v => !!this.grown(m, v, m.dy), m.dx, dx);
+      dy = reach(v => !!this.grown(m, dx, v), m.dy, dy);
+      frames = this.grown(m, dx, dy);
+    }
+    if (!frames || (dx === m.dx && dy === m.dy)) return;
+    m.dx = dx;
+    m.dy = dy;
+    for (const [id, was] of m.moved) {
+      const box = layout.boxes.get(id)!;
+      box.x = was.x + dx;
+      box.y = was.y + dy;
+      this.nodeEls.get(id)!.style.transform = `translate(${box.x}px, ${box.y}px)`;
+    }
+    m.around.forEach((a, i) => {
+      const box = layout.boxes.get(a.node.id)!, next = frames![i];
+      const resized = box.w !== next.w || box.h !== next.h;
+      Object.assign(box, next);
+      let g = this.nodeEls.get(a.node.id)!;
+      if (resized) {
+        // A frame is drawn for its size: draw it again, keeping how it is highlighted
+        const fresh = this.drawNode(a.node, box);
+        fresh.dataset.signature = Diagram.signature(a.node, box);
+        for (const cls of ['selected', 'related', 'focus']) fresh.classList.toggle(cls, g.classList.contains(cls));
+        g.replaceWith(fresh);
+        this.nodeEls.set(a.node.id, fresh);
+        g = fresh;
+      }
+      g.style.transform = `translate(${box.x}px, ${box.y}px)`;
+    });
+    const redraw = (edge: VEdge, pts: Point[]) => {
+      layout.routes.set(edge.id, pts);
+      const old = this.edgeEls.get(edge.id);
+      const fresh = this.drawEdge(edge, pts);
+      for (const cls of ['related', 'focus']) fresh.classList.toggle(cls, !!old?.classList.contains(cls));
+      if (old) old.replaceWith(fresh); else this.edgeLayer.append(fresh);
+      this.edgeEls.set(edge.id, fresh);
+    };
+    for (const c of m.carried) redraw(c.edge, c.start.map(p => ({ x: p.x + dx, y: p.y + dy })));
+    for (const f of m.follow) {
+      const boxA = layout.boxes.get(f.a.node)!, boxB = layout.boxes.get(f.b.node)!;
+      redraw(f.edge, routeBetween(
+        { x: boxA.x + f.a.dx, y: boxA.y + f.a.dy }, f.a.side, boxA,
+        { x: boxB.x + f.b.dx, y: boxB.y + f.b.dy }, f.b.side, boxB));
+    }
+    this.updateHeads();
   }
 
   private drawNode(n: VNode, box: Box): SVGGElement {
@@ -537,11 +775,11 @@ export class Diagram {
       this.zoomBy(Math.exp(-ev.deltaY * unit), this.lastPointer);
     }, { passive: false });
 
-    let drag: { start: Point; origin: Transform; moved: boolean } | undefined;
+    let drag: { start: Point; origin: Transform; moved: boolean; node?: VNode; move?: Move } | undefined;
     let lastClick: { time: number; x: number; y: number } | undefined;
     svg.addEventListener('pointerdown', ev => {
       if (ev.button !== 0) return;
-      drag = { start: { x: ev.clientX, y: ev.clientY }, origin: { ...this.transform }, moved: false };
+      drag = { start: { x: ev.clientX, y: ev.clientY }, origin: { ...this.transform }, moved: false, node: this.draggable(ev.target as Element | null) };
       svg.setPointerCapture(ev.pointerId);
     });
     svg.addEventListener('pointermove', ev => {
@@ -549,15 +787,31 @@ export class Diagram {
       if (!drag) return;
       const dx = ev.clientX - drag.start.x, dy = ev.clientY - drag.start.y;
       if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      if (drag.node) {
+        // A component or group is being dragged to a new place
+        if (!drag.moved) {
+          drag.move = this.startMove(drag.node);
+          svg.classList.remove('animate');
+          svg.classList.add('arranging');
+        }
+        drag.moved = true;
+        if (drag.move) this.moveTo(drag.move, dx / this.transform.k, dy / this.transform.k);
+        return;
+      }
       drag.moved = true;
       svg.classList.add('panning');
       this.setTransform({ k: drag.origin.k, x: drag.origin.x + dx, y: drag.origin.y + dy });
     });
     const finish = (ev: PointerEvent) => {
       if (!drag) return;
-      const moved = drag.moved;
+      const moved = drag.moved, move = drag.move;
+      const arranging = !!drag.node;
       drag = undefined;
-      svg.classList.remove('panning');
+      svg.classList.remove('panning', 'arranging');
+      if (moved && arranging) {
+        if (move && (move.dx || move.dy)) this.events.onArrange?.();
+        return;
+      }
       if (moved) { this.settle('pan'); return; }
       // A click: pointer capture retargets the event, so hit-test by position
       const target = document.elementFromPoint(ev.clientX, ev.clientY);
@@ -584,6 +838,6 @@ export class Diagram {
       else this.events.onSelect(undefined);
     };
     svg.addEventListener('pointerup', finish);
-    svg.addEventListener('pointercancel', () => { drag = undefined; svg.classList.remove('panning'); });
+    svg.addEventListener('pointercancel', () => { drag = undefined; svg.classList.remove('panning', 'arranging'); });
   }
 }

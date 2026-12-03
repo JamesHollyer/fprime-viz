@@ -145,6 +145,8 @@ export class App {
   /** View tab: the groups whose members are listed, and the text in its filter box */
   private pickerOpen = new Set<string>();
   private pickerFilter = '';
+  /** Something has been dragged to a new place since the diagram was last laid out */
+  private arranged = false;
 
   constructor(session: Session) {
     this.session = session;
@@ -159,6 +161,7 @@ export class App {
       onSelect: sel => this.select(sel, true),
       onOpen: id => this.toggleGroup(id),
       onPick: id => this.pick(id),
+      onArrange: () => this.setArranged(true),
       onSource: sel => this.openSourceOf(sel),
       onGesture: (direction, focus) => this.autoDetail(direction, focus),
     });
@@ -191,6 +194,7 @@ export class App {
     this.shown = this.snapshot();
     this.graph = graph;
     this.layout = layout;
+    this.setArranged(false);
     this.diagram.render(graph, layout, opts.animate ?? false);
     if (opts.fit) this.fit(opts.animate ?? false);
     opts.then?.(prev);
@@ -246,6 +250,11 @@ export class App {
     this.renderGroupsTab();
     this.viewChanged();
     this.renderStatus();
+  }
+
+  private setArranged(on: boolean): void {
+    this.arranged = on;
+    $('tidy').hidden = !on;
   }
 
   private fit(animate: boolean): void {
@@ -319,7 +328,8 @@ export class App {
 
   /** Adjusts detail to the zoom level once a gesture settles (Auto mode only) */
   private autoDetail(direction: 'in' | 'out' | 'pan', focus: Point): void {
-    if (this.mode !== 'auto' || direction === 'pan' || !this.graph) return;
+    // An arrangement made by hand is kept while zooming: new detail would lay it out afresh
+    if (this.mode !== 'auto' || direction === 'pan' || !this.graph || this.arranged) return;
     const { w: vw, h: vh } = this.diagram.size;
     const k = this.diagram.transform.k;
     const opened: Group[] = [], closed: Group[] = [], other: Group[] = [];
@@ -729,6 +739,7 @@ export class App {
     }
     for (const b of $('detail').querySelectorAll('button')) b.onclick = () => this.setMode(b.dataset.mode as Mode, Number(b.dataset.depth ?? 1));
     $('fit').onclick = () => this.fit(true);
+    $('tidy').onclick = () => void this.refresh({ animate: true, fit: true });
     $('browser').hidden = !canOpenInBrowser;
     $('browser').onclick = () => openInBrowser();
 

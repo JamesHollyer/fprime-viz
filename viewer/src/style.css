@@ -106,10 +106,10 @@ button, input { font: inherit; color: inherit; }
 .seg button:hover { background: var(--surface-2); }
 .seg button.on { background: var(--accent); color: #fff; }
 .check { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); cursor: pointer; }
-#fit, #browser, .ghost {
+#fit, #browser, #tidy, .ghost {
   border: 1px solid var(--border); background: var(--surface); border-radius: 7px; padding: 5px 12px; cursor: pointer;
 }
-#fit:hover, #browser:hover, .ghost:hover { background: var(--surface-2); }
+#fit:hover, #browser:hover, #tidy:hover, .ghost:hover { background: var(--surface-2); }
 button.primary { background: var(--accent); color: #fff; border: 0; border-radius: 7px; padding: 8px 18px; cursor: pointer; }
 .search { position: relative; }
 #search {
@@ -197,6 +197,8 @@ details.minor summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
 #canvas { grid-area: canvas; position: relative; overflow: hidden; }
 #diagram { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; touch-action: none; }
 #diagram.panning { cursor: grabbing; }
+#diagram.arranging, #diagram.arranging .node { cursor: grabbing; }
+.node.group.open .title-hit, .node.group.open .title-row { cursor: grab; }
 #legend {
   position: absolute; left: 12px; bottom: 12px; display: flex; gap: 14px; flex-wrap: wrap; padding: 6px 10px;
   background: color-mix(in srgb, var(--surface) 88%, transparent); border: 1px solid var(--border); border-radius: 8px;

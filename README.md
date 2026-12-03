@@ -220,6 +220,7 @@ added or moved, the quick comparison can fail; the agent is then told to ask aga
 | Click | Select a component, group or connection and show its details |
 | Double-click a group | Open or close it, and keep it that way |
 | Shift-click | Add a component or group to the selection, or take it out |
+| Drag a component, a closed group, or an open group's title | Move it. Its lines follow, and the groups around it grow to keep holding it |
 | `/` | Search for a component or group |
 | `F` | Fit everything in view |
 | `Esc` | Clear the selection |
@@ -229,6 +230,14 @@ When groups are nested (a subtopology that contains other subtopologies), **Grou
 becomes **Groups 1 · 2 · 3**: each step opens one more level of nested groups without
 showing any components. Components that an open group holds directly are drawn as one
 **Other components** box; double-click it to see them.
+
+Dragging is for arranging the picture by hand, for a screenshot or a meeting. A group's
+frame cannot be pushed into a neighbouring group or component: the drag stops there,
+as against a wall. Lines that follow a dragged node are redrawn simply and may cross
+other things. The arrangement lasts until the diagram is laid out again (opening or
+closing a group, another detail level, layers, a custom view); while it lasts, **Auto**
+does not change detail with the zoom, and **Tidy layout** in the header lays everything
+out afresh.
 
 A **custom view** shows only the components you choose, for looking at one piece of
 functionality without the rest. Tick components, groups or subtopologies in the **View**
