@@ -21,6 +21,7 @@ export interface Session {
   before?: Model;
   sidecar?: Sidecar;
   labels?: { before?: string; after?: string };
+  home?: string;
 }
 
 type Mode = 'auto' | 'groups' | 'components' | 'ports';
@@ -713,7 +714,7 @@ export class App {
     const labels = this.session.labels;
     $('title').replaceChildren(u.name, h('small', {}, u.isDiff
       ? `${labels?.before ?? 'before'} → ${labels?.after ?? 'after'}`
-      : `${u.instances.length} components`));
+      : `${labels?.after ? `${labels.after} · ` : ''}${u.instances.length} components`));
     document.title = `${u.name} · F´ Topology`;
 
     $('side').hidden = !u.isDiff;

@@ -15,15 +15,10 @@ import { summarise } from '../src/core/summary.ts';
 import { unify } from '../src/core/unified.ts';
 import { discover } from './discover.ts';
 import { runMcp, type ScreenState, type Viewer } from './mcp.ts';
-
-const here = dirname(fileURLToPath(import.meta.url));
-// Two layouts: the source tree (this file in viewer/bin), and a packaged release
-// (this file bundled into lib/ beside the jars; see tools/package.sh)
-const packaged = existsSync(join(here, 'fpp-to-model.jar'));
-const repo = resolve(here, '../..');
-const dist = packaged ? join(here, 'viewer') : resolve(here, '../dist');
-const exporterTool = packaged ? resolve(here, '../bin/fpp-to-model') : join(repo, 'tools/bin/fpp-to-model');
-const fppVersionFile = packaged ? join(here, 'fpp.version') : join(repo, 'tools/bin/fpp.version');
+import { versionFromBundle } from './bundle.ts';
+import { dist, exporterTool, fppVersionFile, here, packaged, repo, toolVersion } from './exporter.ts';
+import { runHost } from './host.ts';
+import { isVersionFile, pickDeployment, shortLabel, type VersionFile } from '../src/core/version.ts';
 
 const USAGE = `fprime-viz: topology viewer for F Prime
 
@@ -44,6 +39,10 @@ Usage:
   fprime-viz summary <before> <after>             Markdown summary of the changes
   fprime-viz summary --base <git-ref> | --since <branch> [deployment-dir]
   fprime-viz export <deployment-dir> [-o out-dir] write the model JSON
+  fprime-viz export <bundle.tgz> [-o out-dir]     export a bundle made by tools/pack.py
+      into one version file: every deployment of one commit, with where it came from
+  fprime-viz host [--data dir] [--port n] [--listen address]
+      serve stored versions: upload bundles, search, view and compare (see README)
   fprime-viz open <session.json>                  show a document written by "session"
   fprime-viz clean [dir] | clean --all            remove the checkout that --full keeps
       for the repository holding <dir> (default: here), or for every repository
@@ -54,6 +53,8 @@ A deployment directory is any directory inside an F Prime project that has been
 generated (fprime-util generate): the deployment's own directory, or the project root.
 The FPP files are found through the project's build cache, exactly as the build sees them.
 A plain directory of .fpp files with no build cache is scanned instead.
+<before>, <after> and the file given to view can also be version files written by
+"export <bundle.tgz>"; pick the deployment with --deployment when there are several.
 
 Options:
   --deployment <name>  which deployment to show when the directory holds several
@@ -75,7 +76,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const positional: string[] = [], flags = new Map<string, string | true>();
-  const valued = new Set(['--groups', '--port', '--fprime', '--base', '--since', '--head', '--build', '--deployment', '--generate-command', '-o']);
+  const valued = new Set(['--groups', '--port', '--fprime', '--base', '--since', '--head', '--build', '--deployment', '--generate-command', '-o', '--data', '--listen']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (valued.has(a)) flags.set(a, argv[++i] ?? '');
@@ -232,10 +233,19 @@ function chooseModel(models: string[], what: string, args: Args): Model {
 }
 
 /** Loads a model from a JSON file, or exports one from a project directory */
-function loadModel(source: string, args: Args): { model: Model; inputs?: Inputs } {
+function loadModel(source: string, args: Args): { model: Model; inputs?: Inputs; groups?: Sidecar; label?: string } {
   if (!existsSync(source)) die(`${source} does not exist`);
   if (!statSync(source).isDirectory()) {
-    const model = JSON.parse(readFileSync(source, 'utf8')) as Model;
+    const doc = JSON.parse(readFileSync(source, 'utf8')) as Model | VersionFile;
+    if (isVersionFile(doc)) {
+      try {
+        const { deployment } = pickDeployment(doc, args.flags.get('--deployment') as string | undefined);
+        return { model: deployment.model, groups: deployment.groups, label: shortLabel(doc) };
+      } catch (e) {
+        die(`${source}: ${(e as Error).message}`);
+      }
+    }
+    const model = doc as Model;
     if (model.schema !== 1) die(`${source} is not a topology model (schema ${model.schema})`);
     return { model };
   }
@@ -613,15 +623,6 @@ const TYPES: Record<string, string> = {
   '.json': 'application/json', '.svg': 'image/svg+xml',
 };
 
-/** The version of this tool: VERSION in a packaged release, the viewer's package otherwise */
-function toolVersion(): string {
-  try {
-    if (packaged) return readFileSync(resolve(here, '../VERSION'), 'utf8').trim();
-    return (JSON.parse(readFileSync(resolve(here, '../package.json'), 'utf8')) as { version: string }).version;
-  } catch {
-    return 'unknown';
-  }
-}
 
 /** Opens the viewer in a browser. Failing to is not an error: the address has been printed. */
 function openBrowser(url: string): void {
@@ -737,15 +738,15 @@ function main(): void {
 
   switch (command) {
     case 'view': {
-      if (!a) die('usage: fprime-viz view <model.json | project-dir>');
-      const { model: after, inputs } = loadModel(a, args);
-      serve({ after, sidecar: loadSidecar(args, after, a, inputs) }, args);
+      if (!a) die('usage: fprime-viz view <model.json | version.json | project-dir>');
+      const { model: after, inputs, groups } = loadModel(a, args);
+      serve({ after, sidecar: loadSidecar(args, after, a, inputs) ?? groups }, args);
       break;
     }
     case 'diff':
     case 'summary': {
       let before: Model, after: Model, labels: { before: string; after: string }, project: string | undefined;
-      let inputs: Inputs | undefined;
+      let inputs: Inputs | undefined, groups: Sidecar | undefined;
       const base = baseRevision(args, a ?? '.');
       if (base) {
         project = a ?? '.';
@@ -763,19 +764,20 @@ function main(): void {
         labels = { before: base.label, after: head ?? 'working tree' };
       } else {
         if (!a || !b) die(`usage: fprime-viz ${command} <before> <after>`);
-        before = loadModel(a, args).model;
-        ({ model: after, inputs } = loadModel(b, args));
+        const old = loadModel(a, args), now = loadModel(b, args);
+        ({ model: before } = old);
+        ({ model: after, inputs, groups } = now);
         // Name each side by the first path segment that tells them apart
         const pa = resolve(a).split(sep).reverse(), pb = resolve(b).split(sep).reverse();
         const i = pa.findIndex((part, k) => part !== pb[k]);
-        labels = { before: pa[Math.max(0, i)], after: pb[Math.max(0, i)] };
+        labels = { before: old.label ?? pa[Math.max(0, i)], after: now.label ?? pb[Math.max(0, i)] };
         project = b;
       }
       if (command === 'summary') {
         process.stdout.write(summarise(unify(after, before), labels));
         break;
       }
-      serve({ before, after, labels, sidecar: loadSidecar(args, after, project, inputs) }, args);
+      serve({ before, after, labels, sidecar: loadSidecar(args, after, project, inputs) ?? groups }, args);
       break;
     }
     case 'session': {
@@ -861,9 +863,30 @@ function main(): void {
       break;
     }
     case 'export': {
-      if (!a) die('usage: fprime-viz export <project-dir> [-o out-dir]');
+      if (!a) die('usage: fprime-viz export <project-dir | bundle.tgz> [-o out-dir]');
+      if (/\.(tgz|tar\.gz)$/.test(a) && existsSync(a) && statSync(a).isFile()) {
+        const out = (args.flags.get('-o') as string | undefined) ?? '.';
+        void versionFromBundle(readFileSync(a), { log: note }).then(version => {
+          mkdirSync(out, { recursive: true });
+          const file = join(out, `${version.repo.split('/').pop()}-${version.commit.slice(0, 12)}.version.json`);
+          writeFileSync(file, `${JSON.stringify(version)}\n`);
+          console.log(file);
+        }, e => die((e as Error).message));
+        break;
+      }
       const files = exportInputs(inputsFor(a, args), a, (args.flags.get('-o') as string | undefined) ?? '.');
       for (const f of files) console.log(f);
+      break;
+    }
+    case 'host': {
+      runHost({
+        dataDir: resolve((args.flags.get('--data') as string | undefined) ?? process.env.FPVIZ_DATA ?? 'fprime-viz-data'),
+        port: Number(args.flags.get('--port') ?? process.env.PORT ?? 8080),
+        listen: (args.flags.get('--listen') as string | undefined) ?? process.env.FPVIZ_LISTEN ?? '127.0.0.1',
+        token: process.env.FPVIZ_UPLOAD_TOKEN || undefined,
+        maxUpload: Number(process.env.FPVIZ_MAX_UPLOAD_MB ?? 64) << 20,
+        exportTimeoutMs: Number(process.env.FPVIZ_EXPORT_TIMEOUT_S ?? 600) * 1000,
+      });
       break;
     }
     default:

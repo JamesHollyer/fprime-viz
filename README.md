@@ -356,6 +356,81 @@ groups:
 auto: true                       # group leftovers automatically
 ```
 
+## Hosting versions for a team
+
+`fprime-viz host` keeps topology versions on a server: every deployment of each commit
+that is uploaded, searchable by commit, branch, tag, message, author and deployment. Anyone
+with a browser picks a version to view, or two to compare, and gets the Markdown summary
+of a comparison from the same page. People who upload need only Python 3; the host does
+the FPP work.
+
+![Versions stored on the host, two picked for comparison](docs/images/host-versions.png)
+
+**Run it** with Docker, from a clone of this repository:
+
+```sh
+docker compose -f examples/hosting/docker-compose.yml up -d --build
+```
+
+It listens on port 8080 and keeps its data in the `fprime-viz-data` volume (one SQLite
+file and one compressed file per version). Without Docker, `fprime-viz host --data <dir>`
+does the same with Node 22.13 or newer and Java 23 or newer.
+
+**Upload a version** from a generated F Prime project (`fprime-util generate`) whose
+working tree is committed:
+
+```sh
+curl -fsSL http://localhost:8080/pack.py | python3 - . --upload http://localhost:8080
+```
+
+`pack.py` reads the build cache the way `fprime-viz` does and packs only the FPP files the
+build uses, usually under a megabyte, with the repository, commit, branch, tags and commit
+message. The host exports every deployment of the project into one version file. Point it
+at deployment directories instead of the project to upload only those. It refuses:
+
+- a working tree with uncommitted changes, or FPP files the build uses that are not committed;
+- a commit already stored (the answer gives its address), so each version is stored once.
+
+The same bundle can be written to a file (`-o bundle.tgz`) and dropped on the host's page,
+or sent from CI:
+
+```sh
+python3 pack.py MyProject -o bundle.tgz
+curl -H "Authorization: Bearer $FPVIZ_UPLOAD_TOKEN" --data-binary @bundle.tgz http://localhost:8080/api/versions
+```
+
+![Uploading from the page: one version stored, one refused as already stored](docs/images/host-upload.png)
+
+**Settings** (environment variables):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FPVIZ_UPLOAD_TOKEN` | none | When set, uploads need `Authorization: Bearer <token>` (`pack.py --token`). Reading stays open |
+| `FPVIZ_MAX_UPLOAD_MB` | 64 | Largest bundle accepted |
+| `FPVIZ_EXPORT_TIMEOUT_S` | 600 | Longest export of one deployment |
+| `PORT`, `FPVIZ_LISTEN` | 8080, 0.0.0.0 in the image | Where the host listens |
+
+There is no login: put the host on a network you trust, or behind a reverse proxy that
+adds one. Behind a proxy, give it `client_max_body_size` (nginx) at least as large as the
+biggest bundle. For a host with a certificate of its own, `pack.py` takes `--cacert <file>`.
+
+**API**
+
+| Request | Answer |
+|---|---|
+| `POST /api/versions` (body: bundle) | 202 with an export job; 409 when the commit is stored or being exported |
+| `GET /api/jobs/<id>` | The job: `queued`, `running`, `done` (with the version's address) or `failed` (with the reason) |
+| `GET /api/versions?q=&repo=&limit=&offset=` | Stored versions, newest commit first |
+| `GET /api/versions/<id>/file` | The whole version file |
+| `GET /c/<base>/<head>/<deployment>/summary.md` | The comparison as Markdown, for a pull request |
+
+`fprime-viz view`, `diff` and `summary` also read version files, so a version can be
+looked at without a host. A version file is exported locally with
+`fprime-viz export bundle.tgz`.
+
+The image builds the exporter for FPP 4.0.0a2. For a project that needs another version,
+build with `--build-arg FPP_VERSION=<version>` (see [Keeping up with FPP](#keeping-up-with-fpp)).
+
 ## Building and running the Kestrel test system
 
 `testbed/kestrel` is a complete F Prime project, not only a model: every component has a
@@ -406,6 +481,9 @@ The spacecraft boots in SAFE, moves to DETUMBLE after 5 s and NOMINAL after 20 s
 | `tools/bin/` | Wrapper scripts |
 | `tools/build-exporter.sh`, `tools/package.sh` | Build the exporter for an FPP version; package a release |
 | `viewer/bin/discover.ts` | Finds a deployment's FPP files through the F Prime build cache |
+| `viewer/bin/host.ts`, `viewer/hub.html` | The version host and its page |
+| `viewer/bin/bundle.ts`, `tools/pack.py` | Reading and writing bundles: a commit's FPP files, for uploading |
+| `Dockerfile`, `examples/hosting/` | The host's image and a compose file that runs it |
 | `upstream/` | Clones of the F Prime repositories (not committed) |
 
 ## Building

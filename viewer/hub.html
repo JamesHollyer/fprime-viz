@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>F´ Topology Versions</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect x=%271%27 y=%273%27 width=%276%27 height=%274%27 rx=%271%27 fill=%27%232563eb%27/%3E%3Crect x=%279%27 y=%279%27 width=%276%27 height=%274%27 rx=%271%27 fill=%27%232563eb%27/%3E%3Cpath d=%27M7 5h2v6%27 fill=%27none%27 stroke=%27%237d8798%27/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/src/style.css">
+  <link rel="stylesheet" href="/src/hub.css">
+</head>
+<body class="hub">
+  <header id="top">
+    <a class="brand" href="./">F´ <span>Topology versions</span></a>
+    <div class="search"><input id="q" type="search" placeholder="Search commit, branch, tag, message, author, deployment" autocomplete="off"></div>
+    <select id="repo" title="Repository"><option value="">All repositories</option></select>
+    <div class="spacer"></div>
+    <button id="upload-open" class="primary">Upload</button>
+  </header>
+  <main>
+    <section id="upload" class="card" hidden>
+      <div class="upload-head">
+        <h2>Upload a version</h2>
+        <button id="upload-close" class="ghost" title="Close">✕</button>
+      </div>
+      <p>A version is one commit of a repository. Generate the project (<code>fprime-util generate</code>), commit everything, then run this in the project:</p>
+      <div class="cmd"><code id="cmd"></code><button id="copy" class="ghost">Copy</button></div>
+      <p class="muted">Only Python 3 is needed. The script packs the FPP files the build uses (usually under a megabyte), and this host exports every deployment. A commit already stored is not stored twice, and a working tree with uncommitted changes is refused.</p>
+      <div id="dropzone" class="dropzone">Or drop a bundle written by <code>pack.py -o bundle.tgz</code> here, or <label class="pick">choose one<input id="file" type="file" accept=".tgz,.gz,application/gzip" hidden></label></div>
+      <label id="token-wrap" class="token" hidden>Upload token <input id="token" type="password" autocomplete="off"></label>
+      <div id="jobs"></div>
+    </section>
+    <section id="compare" class="card compare" hidden>
+      <span id="compare-what"></span>
+      <select id="compare-dep" title="Deployment to compare"></select>
+      <a id="compare-go" class="button primary">Compare</a>
+      <a id="compare-md" class="button ghost" target="_blank">Summary (Markdown)</a>
+      <button id="compare-clear" class="ghost">Clear</button>
+    </section>
+    <div id="count" class="muted"></div>
+    <table id="versions">
+      <thead><tr><th></th><th>Commit</th><th>Repository</th><th>Message</th><th>Committed</th><th>Deployments</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div id="empty" class="card empty" hidden></div>
+    <button id="more" class="ghost" hidden>Show more</button>
+  </main>
+  <script type="module" src="/src/hub.ts"></script>
+</body>
+</html>
