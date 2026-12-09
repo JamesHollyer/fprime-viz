@@ -12,7 +12,11 @@ stock visualizer lacks:
 
 ## Installing
 
-Two ways. Either way the project you view needs nothing new: only its usual
+**Just want the VS Code extension?** Skip to **As a VS Code extension** below: clone the
+`release` branch, run one install script, add Java and Node. Everything in between is for
+the command-line tool and other setups.
+
+However you install it, the project you view needs nothing new: only its usual
 `fprime-util generate`.
 
 **A packaged release** needs nothing compiled or downloaded on the machine that uses it.
@@ -65,19 +69,42 @@ Use the `release` branch for this, not `main`: `main` is the source and does not
 until it is built. The tool is not part of the F Prime build; it only has to be checked
 out.
 
-**As a VS Code extension.** The `release` branch carries the extension as
-`fprime-viz.vsix`. From a clone or submodule of that branch, install or update it with:
+**As a VS Code extension (easiest for most people).** The `release` branch carries the
+prebuilt extension as `fprime-viz.vsix`. Three steps: get the branch, install the
+extension, install the two runtimes it needs. **On Windows, run all of this in a WSL
+terminal** so the extension and runtimes land on the WSL side, with your project.
 
 ```sh
+# 1. Get the release branch (it carries the prebuilt extension)
+git clone -b release <repository url> fprime-viz
+# already have a clone? instead: cd fprime-viz && git checkout release && git pull
+
+# 2. Install (or update) the extension in VS Code
 fprime-viz/bin/install-vscode-extension
+# no 'code' command? In VS Code: Extensions › … › Install from VSIX… → fprime-viz/fprime-viz.vsix
 ```
 
-or in VS Code with *Extensions › … › Install from VSIX…*. (From the source,
-`tools/package-vscode.sh` writes the same file.) The extension carries the whole tool. It adds *Visualize
+The extension needs **Java 23 or newer** and **Node.js 18 or newer** present. Neither
+needs administrator rights; on Ubuntu and WSL the packaged versions are often too old, so
+install them yourself:
+
+```sh
+# Java — a JDK from Adoptium. The tool looks in ~/.local/jdk on its own, nothing else to set.
+mkdir -p ~/.local/jdk && cd ~/.local/jdk
+curl -L -o jdk.tar.gz "https://api.adoptium.net/v3/binary/latest/25/ga/linux/x64/jdk/hotspot/normal/eclipse"
+tar -xzf jdk.tar.gz && rm jdk.tar.gz && cd -
+
+# Node — via nvm. Open a NEW terminal after the install line, then:
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+nvm install 22
+```
+
+Then **reload the VS Code window** and right-click a deployment folder › **Visualize
+Topology**. (From the source rather than the `release` branch, `tools/package-vscode.sh`
+writes the same `.vsix`.) The extension carries the whole tool: it adds *Visualize
 Topology* and *Compare Topology with Git Revision…* to the Explorer's right-click menu
 and the Command Palette, shows the diagram in an editor panel, and opens the `.fpp`
-source of whatever you click (see [vscode/README.md](vscode/README.md)). It needs only
-Java 23 or newer. On Windows, install it in a WSL window.
+source of whatever you click (see [vscode/README.md](vscode/README.md)).
 
 **From this repository**, to build a release for another FPP version or to work on the
 tool, see [Building](#building).
