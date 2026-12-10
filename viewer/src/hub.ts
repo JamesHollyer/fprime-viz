@@ -1,4 +1,4 @@
-import type { DeploymentSummary, Job, VersionSummary } from '../bin/host.ts';
+import type { DeploymentSummary, VersionSummary } from '../bin/host.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const root = new URL('./', document.baseURI.replace(/\/v\/\d+\/$/, '/')).href;
@@ -141,7 +141,8 @@ function renderCompare(): void {
 
 function command(): string {
   const origin = root.replace(/\/$/, '');
-  return `curl -fsSL ${origin}/pack.py | python3 - . --upload ${origin}${state.needsToken ? ' --token <token>' : ''}`;
+  const auth = state.needsToken ? ' -H "Authorization: Bearer $FPVIZ_UPLOAD_TOKEN"' : '';
+  return `curl --fail -H 'content-type: application/json'${auth} --data-binary @version.json ${origin}/api/versions`;
 }
 
 function openUpload(): void {
@@ -151,46 +152,38 @@ function openUpload(): void {
   ($('token') as HTMLInputElement).value = localStorage.getItem('fprime-viz:token') ?? '';
 }
 
-function jobCard(job: Job): HTMLElement {
-  const text = { queued: 'Waiting to export', running: 'Exporting', done: 'Stored', failed: 'Failed' }[job.state];
-  return h('div', { class: `job ${job.state}`, 'data-job': String(job.id) },
-    h('div', { class: 'job-head' }, h('span', { class: 'dot' }), h('b', {}, text), ' ', h('code', {}, job.commit.slice(0, 10)), ` ${job.repo}`,
-      job.url ? h('a', { href: new URL(job.url.slice(1), root).href }, 'Show it') : null),
-    job.error ? h('pre', { class: 'error' }, job.error) : job.log.length ? h('pre', {}, job.log.slice(-4).join('\n')) : null);
-}
-
-function showJob(job: Job): void {
-  const list = $('jobs');
-  const card = jobCard(job);
-  const old = list.querySelector(`[data-job="${job.id}"]`);
-  if (old) old.replaceWith(card); else list.prepend(card);
-}
-
-async function follow(job: Job): Promise<void> {
-  showJob(job);
-  while (job.state === 'queued' || job.state === 'running') {
-    await new Promise(r => setTimeout(r, 1500));
-    job = (await json<{ job: Job }>(api(`jobs/${job.id}`))).body.job;
-    showJob(job);
-  }
-  if (job.state === 'done') {
-    state.focus = job.versionId;
-    await Promise.all([loadRepos(), load()]);
-  }
+function report(ok: boolean, title: string, text: string, version?: VersionSummary): void {
+  $('results').prepend(h('div', { class: `job ${ok ? 'done' : 'failed'}` },
+    h('div', { class: 'job-head' }, h('span', { class: 'dot' }), h('b', {}, title), ` ${text}`,
+      version ? h('a', { href: new URL(version.url.slice(1), root).href }, 'Show it') : null)));
 }
 
 async function upload(file: File): Promise<void> {
+  if (!/\.json$/i.test(file.name)) {
+    report(false, 'Refused', `${file.name}: only version files (.json) are taken`);
+    return;
+  }
   const token = ($('token') as HTMLInputElement).value.trim();
   if (token) localStorage.setItem('fprime-viz:token', token);
-  const headers: Record<string, string> = { 'content-type': 'application/gzip' };
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (token) headers.authorization = `Bearer ${token}`;
-  const { status, body } = await json<{ job?: Job; error?: string; url?: string }>(api('versions'), { method: 'POST', body: file, headers });
-  const list = $('jobs');
-  if (status === 202 && body.job) { void follow(body.job); return; }
-  const note = h('div', { class: `job ${status === 409 ? 'done' : 'failed'}` },
-    h('div', { class: 'job-head' }, h('span', { class: 'dot' }), h('b', {}, status === 409 ? 'Already stored' : 'Refused'), ` ${body.error ?? ''}`,
-      body.url ? h('a', { href: new URL(body.url.slice(1), root).href }, 'Show it') : null));
-  list.prepend(note);
+  let answer: { status: number; body: { version?: VersionSummary; alreadyStored?: boolean; error?: string } };
+  try {
+    answer = await json(api('versions'), { method: 'POST', body: file, headers });
+  } catch {
+    report(false, 'Refused', `${file.name}: the host did not answer`);
+    return;
+  }
+  const { status, body } = answer;
+  const v = body.version;
+  if (!v || (status !== 200 && status !== 201)) {
+    report(false, 'Refused', `${file.name}: ${body.error ?? `status ${status}`}`);
+    return;
+  }
+  const what = `${v.repo} @ ${v.commit.slice(0, 10)}${v.branch ? ` (${v.branch})` : ''}`;
+  report(true, body.alreadyStored ? 'Updated existing' : 'Stored', body.alreadyStored ? `${what}: already stored; branch and tags updated` : what, v);
+  state.focus = v.id;
+  await Promise.all([loadRepos(), load()]);
 }
 
 function bind(): void {
@@ -240,9 +233,6 @@ async function boot(): Promise<void> {
   await Promise.all([loadRepos(), load()]);
   renderCompare();
   if (state.focus) document.querySelector(`tr[data-id="${state.focus}"]`)?.scrollIntoView({ block: 'center' });
-  for (const job of (await json<{ jobs: Job[] }>(api('jobs'))).body.jobs) {
-    if (job.state === 'queued' || job.state === 'running') { openUpload(); void follow(job); }
-  }
 }
 
 void boot();

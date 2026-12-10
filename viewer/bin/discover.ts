@@ -26,21 +26,21 @@ export interface Discovery {
 const BUILD_PREFIX = 'build-fprime-automatic-';
 
 /** Absolute path with symbolic links resolved, so the same file always has one name */
-function real(p: string): string {
+export function real(p: string): string {
   const abs = resolve(p);
   try { return realpathSync(abs); } catch { return abs; }
 }
 
-function isDir(p: string): boolean {
+export function isDir(p: string): boolean {
   try { return statSync(p).isDirectory(); } catch { return false; }
 }
 
-function under(file: string, dir: string): boolean {
+export function under(file: string, dir: string): boolean {
   const rel = relative(dir, file);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-function lines(file: string): string[] {
+export function lines(file: string): string[] {
   if (!existsSync(file)) return [];
   return readFileSync(file, 'utf8').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
 }
@@ -88,6 +88,28 @@ function moduleDirs(buildDir: string, out: string[] = [], dir = buildDir): strin
     else if (isDir(p)) moduleDirs(buildDir, out, p);
   }
   return out;
+}
+
+function cacheDirs(buildDir: string, dir = buildDir, out: { dir: string; files: string[] }[] = []): { dir: string; files: string[] }[] {
+  const names = readdirSync(dir).sort();
+  const subdirs = names.filter(n => isDir(join(dir, n)));
+  out.push({ dir, files: names.filter(n => !subdirs.includes(n)) });
+  for (const name of subdirs) {
+    if (name === 'CMakeFiles' || name === 'fpp-cache' || name === 'lib' || name === 'bin' || name.startsWith('.')) continue;
+    if (dir === buildDir && name.startsWith('sub-build-')) continue;
+    cacheDirs(buildDir, join(dir, name), out);
+  }
+  return out;
+}
+
+export function deploymentsOf(buildDir: string, projectRoot: string): string[] {
+  const all = cacheDirs(buildDir);
+  return all.filter(({ dir, files }) => dir !== buildDir
+    && files.includes('build-targets.fprime-util') && !files.includes('fpp-source-list')
+    && lines(join(dir, 'build-targets.fprime-util')).length > 0
+    && isDir(join(projectRoot, relative(buildDir, dir)))
+    && all.some(m => m.dir !== dir && under(m.dir, dir) && m.files.includes('fpp-source-list')))
+    .map(({ dir }) => relative(buildDir, dir));
 }
 
 function fileList(file: string): string[] {

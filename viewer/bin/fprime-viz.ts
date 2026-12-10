@@ -13,12 +13,12 @@ import type { Sidecar } from '../src/core/groups.ts';
 import type { Model } from '../src/core/model.ts';
 import { summarise } from '../src/core/summary.ts';
 import { unify } from '../src/core/unified.ts';
-import { discover } from './discover.ts';
+import { deploymentsOf, discover, findBuildDir, under } from './discover.ts';
 import { runMcp, type ScreenState, type Viewer } from './mcp.ts';
-import { versionFromBundle } from './bundle.ts';
-import { dist, exporterTool, fppVersionFile, here, packaged, repo, toolVersion } from './exporter.ts';
+import { dist, exporterFppVersion, exporterTool, fppVersionFile, here, packaged, repo, toolVersion } from './exporter.ts';
 import { runHost } from './host.ts';
-import { isVersionFile, pickDeployment, shortLabel, type VersionFile } from '../src/core/version.ts';
+import { provenance } from './provenance.ts';
+import { isVersionFile, parseVersionFile, pickDeployment, type Provenance, shortLabel, VERSION_FORMAT, type VersionFile } from '../src/core/version.ts';
 
 const USAGE = `fprime-viz: topology viewer for F Prime
 
@@ -39,10 +39,13 @@ Usage:
   fprime-viz summary <before> <after>             Markdown summary of the changes
   fprime-viz summary --base <git-ref> | --since <branch> [deployment-dir]
   fprime-viz export <deployment-dir> [-o out-dir] write the model JSON
-  fprime-viz export <bundle.tgz> [-o out-dir]     export a bundle made by tools/pack.py
-      into one version file: every deployment of one commit, with where it came from
+  fprime-viz version <project-dir> [-o file] [--repo name] [--branch name]
+      export every deployment of the project's commit into one version file, with
+      where it came from; for uploading to a host. The working tree must be committed.
+      --repo names the repository (default: from origin); --branch names the branch,
+      for a CI checkout that is detached (default: the current branch)
   fprime-viz host [--data dir] [--port n] [--listen address]
-      serve stored versions: upload bundles, search, view and compare (see README)
+      serve stored versions: take version files, search, view and compare (see README)
   fprime-viz open <session.json>                  show a document written by "session"
   fprime-viz clean [dir] | clean --all            remove the checkout that --full keeps
       for the repository holding <dir> (default: here), or for every repository
@@ -54,7 +57,7 @@ generated (fprime-util generate): the deployment's own directory, or the project
 The FPP files are found through the project's build cache, exactly as the build sees them.
 A plain directory of .fpp files with no build cache is scanned instead.
 <before>, <after> and the file given to view can also be version files written by
-"export <bundle.tgz>"; pick the deployment with --deployment when there are several.
+"version"; pick the deployment with --deployment when there are several.
 
 Options:
   --deployment <name>  which deployment to show when the directory holds several
@@ -76,7 +79,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const positional: string[] = [], flags = new Map<string, string | true>();
-  const valued = new Set(['--groups', '--port', '--fprime', '--base', '--since', '--head', '--build', '--deployment', '--generate-command', '-o', '--data', '--listen']);
+  const valued = new Set(['--groups', '--port', '--fprime', '--base', '--since', '--head', '--build', '--deployment', '--generate-command', '-o', '--data', '--listen', '--repo', '--branch']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (valued.has(a)) flags.set(a, argv[++i] ?? '');
@@ -169,13 +172,18 @@ function inputsFor(project: string, args: Args): Inputs {
   return { files: [...framework, ...projectFiles], roots: [fprime, dir], fprime, projectRoot: dir };
 }
 
+function fppPin(fprime: string | undefined): string | null {
+  const file = fprime && join(fprime, 'requirements.txt');
+  if (!file || !existsSync(file)) return null;
+  return /^fprime-fpp==([^\s;]+)/m.exec(readFileSync(file, 'utf8'))?.[1] ?? null;
+}
+
 /** The exporter uses JPL's FPP compiler as a library, so it must match the FPP version
  *  the project builds with. Returns a note for the user when the two differ. */
 function fppVersionNote(fprime: string | undefined): string | undefined {
   if (!fprime) return undefined;
-  const read = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
-  const built = read(fppVersionFile).trim();
-  const pinned = /^fprime-fpp==([^\s;]+)/m.exec(read(join(fprime, 'requirements.txt')))?.[1];
+  const built = existsSync(fppVersionFile) ? readFileSync(fppVersionFile, 'utf8').trim() : '';
+  const pinned = fppPin(fprime);
   if (!pinned || built === pinned) return undefined;
   const what = built ? `was built on FPP ${built}` : 'does not record which FPP version it was built on';
   return `the exporter ${what}, but ${fprime} uses FPP ${pinned}.\n`
@@ -863,19 +871,53 @@ function main(): void {
       break;
     }
     case 'export': {
-      if (!a) die('usage: fprime-viz export <project-dir | bundle.tgz> [-o out-dir]');
-      if (/\.(tgz|tar\.gz)$/.test(a) && existsSync(a) && statSync(a).isFile()) {
-        const out = (args.flags.get('-o') as string | undefined) ?? '.';
-        void versionFromBundle(readFileSync(a), { log: note }).then(version => {
-          mkdirSync(out, { recursive: true });
-          const file = join(out, `${version.repo.split('/').pop()}-${version.commit.slice(0, 12)}.version.json`);
-          writeFileSync(file, `${JSON.stringify(version)}\n`);
-          console.log(file);
-        }, e => die((e as Error).message));
-        break;
-      }
+      if (!a) die('usage: fprime-viz export <project-dir> [-o out-dir]');
       const files = exportInputs(inputsFor(a, args), a, (args.flags.get('-o') as string | undefined) ?? '.');
       for (const f of files) console.log(f);
+      break;
+    }
+    case 'version': {
+      const start = resolve(a ?? '.');
+      let found: ReturnType<typeof findBuildDir>;
+      try {
+        found = findBuildDir(start, args.flags.get('--build') as string | undefined);
+      } catch (e) {
+        die((e as Error).message);
+      }
+      if (!found) die(`${start} is not inside a generated F Prime project; run "fprime-util generate" first`);
+      const { buildDir } = found;
+      const projectRoot = dirname(buildDir);
+      const paths = deploymentsOf(buildDir, projectRoot);
+      if (!paths.length) die(`found no deployment in the build cache at ${buildDir}`);
+      const all = paths.map(path => ({ path, inputs: inputsFor(join(projectRoot, path), args) }));
+      let meta: Provenance;
+      try {
+        const sources = [...new Set(all.flatMap(d => d.inputs.files))].filter(f => !under(f, buildDir));
+        meta = provenance(projectRoot, sources, { repo: args.flags.get('--repo') as string | undefined, branch: args.flags.get('--branch') as string | undefined });
+      } catch (e) {
+        die((e as Error).message);
+      }
+      const deployments: VersionFile['deployments'] = {};
+      for (const { path, inputs } of all) {
+        for (const f of exportInputs(inputs, path, mkdtempSync(join(tmpdir(), 'fprime-viz-')))) {
+          const model = JSON.parse(readFileSync(f, 'utf8')) as Model;
+          if (deployments[model.topology]) continue;
+          deployments[model.topology] = { path, model, groups: loadSidecar(args, model, join(projectRoot, path), inputs) };
+        }
+      }
+      let version: VersionFile;
+      try {
+        version = parseVersionFile({
+          format: VERSION_FORMAT, formatVersion: 1, ...meta, fppVersion: fppPin(all[0].inputs.fprime),
+          exporter: { fprimeViz: toolVersion(), fpp: exporterFppVersion() }, exportedAt: new Date().toISOString(), deployments,
+        });
+      } catch (e) {
+        die((e as Error).message);
+      }
+      const out = (args.flags.get('-o') as string | undefined) ?? `${version.repo.split('/').pop()}-${version.commit.slice(0, 12)}.version.json`;
+      writeFileSync(out, `${JSON.stringify(version)}\n`);
+      note(`${version.repo} @ ${version.commit.slice(0, 12)}${version.branch ? ` (${version.branch})` : ''}: ${Object.keys(deployments).join(', ')}`);
+      console.log(out);
       break;
     }
     case 'host': {
@@ -885,7 +927,6 @@ function main(): void {
         listen: (args.flags.get('--listen') as string | undefined) ?? process.env.FPVIZ_LISTEN ?? '127.0.0.1',
         token: process.env.FPVIZ_UPLOAD_TOKEN || undefined,
         maxUpload: Number(process.env.FPVIZ_MAX_UPLOAD_MB ?? 64) << 20,
-        exportTimeoutMs: Number(process.env.FPVIZ_EXPORT_TIMEOUT_S ?? 600) * 1000,
       });
       break;
     }

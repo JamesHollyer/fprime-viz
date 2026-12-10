@@ -31,7 +31,6 @@ echo "Bundling the command-line tool"
 
 cp "$repo/tools/bin/fpp.jar" "$repo/exporter/target/fpp-to-model.jar" "$repo/tools/bin/fpp.version" "$stage/lib/"
 cp "$repo/tools/bin/java-for-fpp" "$stage/bin/"
-cp "$repo/tools/pack.py" "$stage/lib/"
 cp "$repo/README.md" "$stage/"
 echo "$version" > "$stage/VERSION"
 cp "$repo/LICENSE" "$repo/NOTICE" "$stage/"

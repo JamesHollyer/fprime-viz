@@ -2,7 +2,6 @@ import type { Sidecar } from './groups.ts';
 import type { Model } from './model.ts';
 
 export const VERSION_FORMAT = 'fprime-viz/version';
-export const BUNDLE_FORMAT = 'fprime-viz/bundle';
 
 export interface Provenance {
   repo: string;
@@ -12,17 +11,6 @@ export interface Provenance {
   committedAt: string;
   author: string;
   message: string;
-}
-
-export interface BundleManifest extends Provenance {
-  format: typeof BUNDLE_FORMAT;
-  formatVersion: 1;
-  roots: string[];
-  project: number;
-  build: string;
-  deployments: string[];
-  fppVersion: string | null;
-  packedAt: string;
 }
 
 export interface Deployment {
@@ -47,27 +35,45 @@ function text(v: unknown, what: string, max = 4096): string {
   return v;
 }
 
-export function parseManifest(v: unknown): BundleManifest {
-  const m = v as Partial<BundleManifest>;
-  if (!m || typeof m !== 'object' || m.format !== BUNDLE_FORMAT) throw new Error('not an fprime-viz bundle (manifest.json has the wrong format)');
-  if (m.formatVersion !== 1) throw new Error(`bundle format version ${String(m.formatVersion)} is not supported`);
-  text(m.repo, 'repo', 512);
-  if (!SHA.test(text(m.commit, 'commit', 64))) throw new Error('commit is not a git commit id');
-  if (!Array.isArray(m.roots) || !m.roots.length || !m.roots.every(r => typeof r === 'string')) throw new Error('roots is missing');
-  if (typeof m.project !== 'number' || !Number.isInteger(m.project) || m.project < 0 || m.project >= m.roots.length) throw new Error('project is not one of the roots');
-  if (!/^build-fprime-automatic-[\w.-]+$/.test(text(m.build, 'build', 256))) throw new Error('build is not a build cache name');
-  if (!Array.isArray(m.deployments) || !m.deployments.length) throw new Error('the bundle names no deployment');
-  for (const d of m.deployments) {
-    if (typeof d !== 'string' || d.startsWith('/') || d.split('/').includes('..')) throw new Error(`deployment ${String(d)} is not a path inside the project`);
+const show = (v: unknown) => JSON.stringify(String(v).slice(0, 80));
+
+export function parseVersionFile(v: unknown): VersionFile {
+  const f = v as Partial<VersionFile>;
+  if (!f || typeof f !== 'object' || f.format !== VERSION_FORMAT) throw new Error('not an fprime-viz version file (format is not fprime-viz/version)');
+  if (f.formatVersion !== 1) throw new Error(`version file format version ${show(f.formatVersion)} is not supported`);
+  text(f.repo, 'repo', 512);
+  if (!SHA.test(text(f.commit, 'commit', 64))) throw new Error('commit is not a git commit id');
+  if (f.branch != null && typeof f.branch !== 'string') throw new Error('branch is not text');
+  if (f.tags != null && (!Array.isArray(f.tags) || !f.tags.every(t => typeof t === 'string'))) throw new Error('tags is not a list of text');
+  for (const k of ['committedAt', 'author', 'message', 'exportedAt'] as const) {
+    if (f[k] != null && typeof f[k] !== 'string') throw new Error(`${k} is not text`);
+  }
+  if (f.fppVersion != null && typeof f.fppVersion !== 'string') throw new Error('fppVersion is not text');
+  const ex = f.exporter;
+  if (!ex || typeof ex !== 'object' || typeof ex.fprimeViz !== 'string' || typeof ex.fpp !== 'string') throw new Error('exporter is missing or not { fprimeViz, fpp }');
+  const deps = f.deployments;
+  if (!deps || typeof deps !== 'object' || Array.isArray(deps) || !Object.keys(deps).length) throw new Error('the version file names no deployment');
+  for (const [key, d] of Object.entries(deps)) {
+    const name = show(key);
+    if (!d || typeof d !== 'object') throw new Error(`deployment ${name} is not an object`);
+    if (typeof d.path !== 'string' || d.path.startsWith('/') || /^[A-Za-z]:|\\/.test(d.path) || d.path.split('/').includes('..')) {
+      throw new Error(`deployment ${name} has a path that is not inside the project`);
+    }
+    const m = d.model;
+    if (!m || typeof m !== 'object' || m.schema !== 1 || typeof m.topology !== 'string' || !Array.isArray(m.instances) || !Array.isArray(m.connections)) {
+      throw new Error(`deployment ${name} has no topology model of schema 1`);
+    }
+    if (d.groups != null && typeof d.groups !== 'object') throw new Error(`deployment ${name} has groups that are not an object`);
   }
   return {
-    ...m as BundleManifest,
-    branch: typeof m.branch === 'string' ? m.branch : null,
-    tags: Array.isArray(m.tags) ? m.tags.filter((t): t is string => typeof t === 'string') : [],
-    committedAt: typeof m.committedAt === 'string' ? m.committedAt : '',
-    author: typeof m.author === 'string' ? m.author : '',
-    message: typeof m.message === 'string' ? m.message : '',
-    fppVersion: typeof m.fppVersion === 'string' ? m.fppVersion : null,
+    ...f as VersionFile,
+    branch: typeof f.branch === 'string' ? f.branch : null,
+    tags: Array.isArray(f.tags) ? f.tags : [],
+    committedAt: typeof f.committedAt === 'string' ? f.committedAt : '',
+    author: typeof f.author === 'string' ? f.author : '',
+    message: typeof f.message === 'string' ? f.message : '',
+    fppVersion: typeof f.fppVersion === 'string' ? f.fppVersion : null,
+    exportedAt: typeof f.exportedAt === 'string' ? f.exportedAt : '',
   };
 }
 

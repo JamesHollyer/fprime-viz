@@ -6,9 +6,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { summarise } from '../src/core/summary.ts';
 import { unify } from '../src/core/unified.ts';
-import { parseManifest, shortLabel, type VersionFile } from '../src/core/version.ts';
-import { DEFAULT_LIMITS, readTarGz, versionFromBundle } from './bundle.ts';
-import { dist, exporterFppVersion, packScript, toolVersion } from './exporter.ts';
+import { parseVersionFile, shortLabel, type VersionFile } from '../src/core/version.ts';
+import { dist, toolVersion } from './exporter.ts';
 
 export interface HostOptions {
   dataDir: string;
@@ -16,8 +15,6 @@ export interface HostOptions {
   listen: string;
   token?: string;
   maxUpload: number;
-  exportTimeoutMs: number;
-  ingest?: (bundle: Buffer, log: (line: string) => void) => Promise<VersionFile>;
 }
 
 export interface DeploymentSummary {
@@ -43,20 +40,6 @@ export interface VersionSummary {
   url: string;
 }
 
-type JobState = 'queued' | 'running' | 'done' | 'failed';
-
-export interface Job {
-  id: number;
-  state: JobState;
-  repo: string;
-  commit: string;
-  createdAt: string;
-  log: string[];
-  error?: string;
-  versionId?: number;
-  url?: string;
-}
-
 interface Row {
   id: number;
   repo: string;
@@ -74,16 +57,14 @@ interface Row {
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
-  '.json': 'application/json', '.svg': 'image/svg+xml', '.py': 'text/x-python; charset=utf-8',
+  '.json': 'application/json', '.svg': 'image/svg+xml',
 };
 
 class HttpError extends Error {
   readonly status: number;
-  readonly extra: object;
-  constructor(status: number, message: string, extra: object = {}) {
+  constructor(status: number, message: string) {
     super(message);
     this.status = status;
-    this.extra = extra;
   }
 }
 
@@ -143,8 +124,28 @@ export class Store {
     return r && summary(r);
   }
 
-  add(v: VersionFile): VersionSummary {
-    if (this.find(v.repo, v.commit)) throw new HttpError(409, `${v.repo} @ ${v.commit.slice(0, 12)} is already stored`);
+  put(v: VersionFile): { version: VersionSummary; created: boolean } {
+    const stored = this.find(v.repo, v.commit);
+    if (stored) return { version: this.refresh(stored, v), created: false };
+    return { version: this.add(v), created: true };
+  }
+
+  private refresh(stored: VersionSummary, v: VersionFile): VersionSummary {
+    const branch = v.branch ?? stored.branch;
+    const tags = [...new Set([...stored.tags, ...v.tags])];
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('UPDATE versions SET branch = ?, tags = ? WHERE id = ?').run(branch, JSON.stringify(tags), stored.id);
+      this.db.prepare('UPDATE versions_fts SET branch = ?, tags = ? WHERE rowid = ?').run(branch ?? '', tags.join(' '), stored.id);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+    return this.get(stored.id)!;
+  }
+
+  private add(v: VersionFile): VersionSummary {
     const deployments: DeploymentSummary[] = Object.entries(v.deployments).map(([name, d]) => ({
       name, path: d.path, instances: d.model.instances.length, connections: d.model.connections.length,
     }));
@@ -204,14 +205,8 @@ export class Store {
   }
 }
 
-export function createHost(opts: HostOptions): { server: Server; store: Store; jobs: Map<number, Job>; idle: () => Promise<void> } {
+export function createHost(opts: HostOptions): { server: Server; store: Store } {
   const store = new Store(opts.dataDir);
-  const ingest = opts.ingest ?? ((b, log) => versionFromBundle(b, {
-    log, timeoutMs: opts.exportTimeoutMs, limits: { ...DEFAULT_LIMITS, maxUnpacked: Math.max(DEFAULT_LIMITS.maxUnpacked, opts.maxUpload * 8) },
-  }));
-  const jobs = new Map<number, Job>();
-  const queue: { job: Job; bundle: Buffer }[] = [];
-  let nextJob = 1, running: Promise<void> | undefined;
   const cache = new Map<number, VersionFile>();
 
   const load = (id: number): VersionFile => {
@@ -223,41 +218,10 @@ export function createHost(opts: HostOptions): { server: Server; store: Store; j
     return v;
   };
 
-  const work = async (): Promise<void> => {
-    for (let item = queue.shift(); item; item = queue.shift()) {
-      const { job, bundle } = item;
-      job.state = 'running';
-      try {
-        const v = await ingest(bundle, line => { if (job.log.length < 500) job.log.push(line); });
-        const s = store.add(v);
-        Object.assign(job, { state: 'done', versionId: s.id, url: s.url });
-      } catch (e) {
-        Object.assign(job, { state: 'failed', error: (e as Error).message });
-      }
-    }
-    running = undefined;
-  };
-
-  const enqueue = (bundle: Buffer): Job => {
-    let manifest;
-    try {
-      const entry = readTarGz(bundle, { ...DEFAULT_LIMITS, maxUnpacked: Math.max(DEFAULT_LIMITS.maxUnpacked, opts.maxUpload * 8) })
-        .find(e => e.name === 'manifest.json');
-      if (!entry) throw new Error('the bundle has no manifest.json');
-      manifest = parseManifest(JSON.parse(entry.data.toString('utf8')));
-    } catch (e) {
-      throw new HttpError(400, (e as Error).message);
-    }
-    const stored = store.find(manifest.repo, manifest.commit);
-    if (stored) throw new HttpError(409, `${manifest.repo} @ ${manifest.commit.slice(0, 12)} is already stored`, { url: stored.url, version: stored });
-    const pending = [...jobs.values()].find(j => j.repo === manifest.repo && j.commit === manifest.commit && (j.state === 'queued' || j.state === 'running'));
-    if (pending) throw new HttpError(409, `${manifest.repo} @ ${manifest.commit.slice(0, 12)} is being exported now`, { job: pending });
-    const job: Job = { id: nextJob++, state: 'queued', repo: manifest.repo, commit: manifest.commit, createdAt: new Date().toISOString(), log: [] };
-    jobs.set(job.id, job);
-    for (const old of [...jobs.keys()].slice(0, Math.max(0, jobs.size - 200))) jobs.delete(old);
-    queue.push({ job, bundle });
-    running ??= work();
-    return job;
+  const parse = (raw: Buffer): VersionFile => {
+    let doc: unknown;
+    try { doc = JSON.parse(raw.toString('utf8')); } catch { throw new HttpError(400, 'the version file is not JSON'); }
+    try { return parseVersionFile(doc); } catch (e) { throw new HttpError(400, (e as Error).message); }
   };
 
   const authorized = (req: IncomingMessage): boolean => {
@@ -269,12 +233,12 @@ export function createHost(opts: HostOptions): { server: Server; store: Store; j
 
   const body = (req: IncomingMessage): Promise<Buffer> => new Promise((done, fail) => {
     const declared = Number(req.headers['content-length'] ?? 0);
-    if (declared > opts.maxUpload) { fail(new HttpError(413, `the bundle is larger than ${opts.maxUpload >> 20} MiB`)); req.resume(); return; }
+    if (declared > opts.maxUpload) { fail(new HttpError(413, `the version file is larger than ${opts.maxUpload >> 20} MiB`)); req.resume(); return; }
     const parts: Buffer[] = [];
     let size = 0;
     req.on('data', (d: Buffer) => {
       size += d.length;
-      if (size > opts.maxUpload) { fail(new HttpError(413, `the bundle is larger than ${opts.maxUpload >> 20} MiB`)); req.destroy(); return; }
+      if (size > opts.maxUpload) { fail(new HttpError(413, `the version file is larger than ${opts.maxUpload >> 20} MiB`)); req.destroy(); return; }
       parts.push(d);
     });
     req.on('end', () => done(Buffer.concat(parts)));
@@ -310,12 +274,12 @@ export function createHost(opts: HostOptions): { server: Server; store: Store; j
   const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://host');
     const path = url.pathname;
-    const seg = path.split('/').slice(1).map(decodeURIComponent);
+    let seg: string[];
+    try { seg = path.split('/').slice(1).map(decodeURIComponent); } catch { throw new HttpError(400, 'bad path'); }
     const method = req.method ?? 'GET';
     if (path === '/healthz') { res.writeHead(200, { 'content-type': 'text/plain' }).end('ok\n'); return; }
-    if (path === '/pack.py') return file(res, `/${packScript.split('/').pop()}`, resolve(packScript, '..'));
     if (seg[0] === 'api') {
-      if (path === '/api/info') return send(res, 200, { version: toolVersion(), fpp: exporterFppVersion(), uploadsNeedToken: !!opts.token, maxUploadMiB: opts.maxUpload >> 20 });
+      if (path === '/api/info') return send(res, 200, { version: toolVersion(), uploadsNeedToken: !!opts.token, maxUploadMiB: opts.maxUpload >> 20 });
       if (path === '/api/repos') return send(res, 200, { repos: store.repos() });
       if (path === '/api/versions' && method === 'GET') {
         return send(res, 200, store.list({
@@ -324,9 +288,9 @@ export function createHost(opts: HostOptions): { server: Server; store: Store; j
         }));
       }
       if (path === '/api/versions' && method === 'POST') {
-        if (!authorized(req)) throw new HttpError(401, 'uploads need a token: pass --token, or set FPVIZ_UPLOAD_TOKEN');
-        const job = enqueue(await body(req));
-        return send(res, 202, { job });
+        if (!authorized(req)) throw new HttpError(401, 'uploads need a token: send it as Authorization: Bearer <token>');
+        const { version, created } = store.put(parse(await body(req)));
+        return send(res, created ? 201 : 200, created ? { version } : { version, alreadyStored: true });
       }
       if (seg[1] === 'versions' && /^\d+$/.test(seg[2] ?? '') && method === 'GET') {
         const id = Number(seg[2]);
@@ -346,12 +310,6 @@ export function createHost(opts: HostOptions): { server: Server; store: Store; j
           return;
         }
       }
-      if (path === '/api/jobs') return send(res, 200, { jobs: [...jobs.values()].reverse().slice(0, 50) });
-      if (seg[1] === 'jobs' && /^\d+$/.test(seg[2] ?? '')) {
-        const job = jobs.get(Number(seg[2]));
-        if (!job) throw new HttpError(404, `job ${seg[2]} does not exist (jobs are forgotten when the host restarts)`);
-        return send(res, 200, { job });
-      }
       throw new HttpError(404, `no API at ${method} ${path}`);
     }
     if (seg[0] === 'v' && /^\d+$/.test(seg[1] ?? '') && seg.length >= 3) {
@@ -363,7 +321,7 @@ export function createHost(opts: HostOptions): { server: Server; store: Store; j
       const name = seg[2], rest = seg.slice(3).join('/');
       return viewer(res, rest, () => {
         const v = load(id), d = deploymentOf(v, name);
-        return { after: d.model, sidecar: d.groups, labels: { after: shortLabel(v) }, home: `../../../?repo=${encodeURIComponent(v.repo)}` };
+        return { after: d.model, sidecar: d.groups, labels: { after: shortLabel(store.get(id)!) }, home: `../../../?repo=${encodeURIComponent(v.repo)}` };
       });
     }
     if (seg[0] === 'c' && /^\d+$/.test(seg[1] ?? '') && /^\d+$/.test(seg[2] ?? '') && seg.length >= 4) {
@@ -373,7 +331,7 @@ export function createHost(opts: HostOptions): { server: Server; store: Store; j
       const name = seg[3], rest = seg.slice(4).join('/');
       const pair = () => {
         const va = load(a), vb = load(b);
-        return { va, vb, before: deploymentOf(va, name), after: deploymentOf(vb, name) };
+        return { va: store.get(a)!, vb: store.get(b)!, before: deploymentOf(va, name), after: deploymentOf(vb, name) };
       };
       if (rest === 'summary.md') {
         const { va, vb, before, after } = pair();
@@ -397,12 +355,12 @@ export function createHost(opts: HostOptions): { server: Server; store: Store; j
   const server = createServer((req, res) => {
     route(req, res).catch((e: unknown) => {
       const err = e instanceof HttpError ? e : new HttpError(500, (e as Error).message);
-      if (!res.headersSent) send(res, err.status, { error: err.message, ...err.extra });
+      if (!res.headersSent) send(res, err.status, { error: err.message });
       else res.end();
     });
   });
   server.on('close', () => store.db.close());
-  return { server, store, jobs, idle: () => running ?? Promise.resolve() };
+  return { server, store };
 }
 
 export function runHost(opts: HostOptions): void {
