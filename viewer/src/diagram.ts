@@ -56,9 +56,13 @@ function pathOf(pts: Point[], radius = 6): string {
   let d = `M${pts[0].x},${pts[0].y}`;
   for (let i = 1; i < pts.length - 1; i++) {
     const p = pts[i - 1], c = pts[i], n = pts[i + 1];
-    const r = Math.min(radius, Math.hypot(c.x - p.x, c.y - p.y) / 2, Math.hypot(n.x - c.x, n.y - c.y) / 2);
-    const a = { x: c.x + Math.sign(p.x - c.x) * r, y: c.y + Math.sign(p.y - c.y) * r };
-    const b = { x: c.x + Math.sign(n.x - c.x) * r, y: c.y + Math.sign(n.y - c.y) * r };
+    const before = Math.hypot(c.x - p.x, c.y - p.y), after = Math.hypot(n.x - c.x, n.y - c.y);
+    if (!before || !after) continue;
+    // Along each segment, so a stretch that is a fraction of a pixel off straight
+    // (where a line crosses into a group) is not bent
+    const r = Math.min(radius, before / 2, after / 2);
+    const a = { x: c.x + (p.x - c.x) / before * r, y: c.y + (p.y - c.y) / before * r };
+    const b = { x: c.x + (n.x - c.x) / after * r, y: c.y + (n.y - c.y) / after * r };
     d += ` L${a.x},${a.y} Q${c.x},${c.y} ${b.x},${b.y}`;
   }
   const last = pts[pts.length - 1];
@@ -159,6 +163,22 @@ function routeBetween(pa: Point, sa: Side4, boxA: Box, pb: Point, sb: Side4, box
     pts = [pa, a1, corner, b1, pb];
   }
   return pts.filter((p, i) => i === 0 || Math.abs(p.x - pts[i - 1].x) > 0.01 || Math.abs(p.y - pts[i - 1].y) > 0.01);
+}
+
+/**
+ * Outline of a port mark, by port kind, centred on (cx, cy): a circle for async inputs,
+ * a square for sync, a diamond for guarded, a triangle pointing along the flow for
+ * special ports, and a smaller square for outputs.
+ */
+export function pinShape(kind: string, cx: number, cy: number, dir: 1 | -1 = 1): string {
+  const sq = (r: number) => `M${cx - r},${cy - r}h${2 * r}v${2 * r}h${-2 * r}z`;
+  switch (kind) {
+    case 'async': return `M${cx - 4.5},${cy}a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0z`;
+    case 'sync': return sq(4);
+    case 'guarded': return `M${cx - 5.5},${cy}L${cx},${cy - 5.5}L${cx + 5.5},${cy}L${cx},${cy + 5.5}z`;
+    case 'special': return `M${cx - 4 * dir},${cy - 4.5}L${cx + 4.5 * dir},${cy}L${cx - 4 * dir},${cy + 4.5}z`;
+    default: return sq(3);
+  }
 }
 
 export class Diagram {
@@ -531,7 +551,8 @@ export class Diagram {
           const left = p.edge === 'left';
           const row = el('g', {}, `port status-${p.port.status} port-${p.port.kind} port-${p.side}`);
           row.dataset.port = p.id;
-          row.append(el('rect', { x: left ? -8 : box.w, y: p.y - 4, width: 8, height: 8, rx: 1.5 }, 'pin'));
+          // The mark's shape and colour tell the port kind (see pinShape)
+          row.append(el('path', { d: pinShape(p.port.kind, left ? -4 : box.w + 4, p.y, (p.side === 'in') === left ? 1 : -1) }, 'pin'));
           const label = text('', { x: left ? SIZES.portPad : box.w - SIZES.portPad, y: p.y + 3.5, 'text-anchor': left ? 'start' : 'end' }, 'port-label');
           const name = el('tspan');
           name.textContent = p.port.size > 1 ? `${p.name}[${p.port.size}]` : p.name;
@@ -826,13 +847,13 @@ export class Diagram {
         this.events.onPick(node.dataset.id!);
         return;
       }
-      // Double-click on a group opens or closes it. The browser's own dblclick event
+      // Double-click opens or closes a group, and shows or hides a component's ports.
+      // The browser's own dblclick event
       // is not used: with pointer capture it does not fire reliably.
       const now = performance.now();
       const double = lastClick && now - lastClick.time < 400 && Math.hypot(ev.clientX - lastClick.x, ev.clientY - lastClick.y) < 6;
       lastClick = double ? undefined : { time: now, x: ev.clientX, y: ev.clientY };
-      const group = node?.classList.contains('group') ? node : undefined;
-      if (double && group && !edge) { this.events.onOpen(group.dataset.id!); return; }
+      if (double && node && !edge) { this.events.onOpen(node.dataset.id!); return; }
       if (edge) this.events.onSelect({ kind: 'edge', id: edge.dataset.id! });
       else if (node) this.events.onSelect({ kind: 'node', id: node.dataset.id! });
       else this.events.onSelect(undefined);

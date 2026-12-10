@@ -1,7 +1,7 @@
 // Lays out the visible graph with ELK (layered, hierarchy-aware).
 
 import type { ElkExtendedEdge, ElkNode, ElkPort } from 'elkjs/lib/elk-api';
-import type { Measure, VGraph, VNode } from './view.ts';
+import type { Measure, VEdge, VGraph, VNode, VPort } from './view.ts';
 import { approxMeasure, arrangePorts, SIZES } from './view.ts';
 
 export interface Box {
@@ -46,11 +46,30 @@ async function elk(): Promise<LayoutEngine> {
  *  (network simplex node placement) is swapped for one about three times faster. */
 export const LARGE_GRAPH_EDGES = 300;
 
-function toElk(n: VNode): ElkNode {
+/** Where the lines of a fan join: outside the pins, one lane per fan on a side */
+const FAN_FIRST = 20, FAN_LANE = 8;
+
+/**
+ * Lines between the ports of one component and a box that shows no ports (a component
+ * at a lower level of detail, or a closed group). They are laid out as one line from a
+ * point beside the component to the box, and fan out to the ports from that point.
+ */
+interface Fan {
+  id: string;
+  node: VNode;
+  side: 'left' | 'right';
+  /** The fan's lines, each with its port on `node` */
+  lines: { edge: VEdge; port: VPort }[];
+  /** Where the lines join, relative to the node */
+  x: number;
+  y: number;
+}
+
+function toElk(n: VNode, joins: Map<string, ElkPort[]> = new Map()): ElkNode {
   if (n.kind === 'group' && !n.collapsed) {
     return {
       id: n.id,
-      children: n.children.map(toElk),
+      children: n.children.map(c => toElk(c, joins)),
       layoutOptions: {
         'elk.padding': `[top=${SIZES.groupTitle + 10},left=18,bottom=18,right=18]`,
       },
@@ -64,6 +83,7 @@ function toElk(n: VNode): ElkNode {
     y: p.y - PORT / 2,
     layoutOptions: { 'elk.port.side': p.edge === 'left' ? 'WEST' : 'EAST' },
   }));
+  ports.push(...joins.get(n.id) ?? []);
   return {
     id: n.id,
     width: n.width,
@@ -80,7 +100,57 @@ export async function layoutGraph(g: VGraph, overrides: Record<string, string> =
   const portEdge = new Map<string, 'left' | 'right'>();
   for (const n of g.nodes.values()) for (const p of n.ports) portEdge.set(p.id, p.edge);
   const reversed = new Set<string>();
-  const edges: ElkExtendedEdge[] = g.edges.map(e => {
+
+  // Fans: two or more lines from one side of a component's ports to the same box
+  const portAt = new Map<string, { port: VPort; node: VNode }>();
+  for (const n of g.nodes.values()) for (const p of n.ports) portAt.set(p.id, { port: p, node: n });
+  const fans = new Map<string, Fan>();
+  for (const e of g.edges) {
+    if (!e.from.port === !e.to.port) continue;
+    const at = portAt.get((e.from.port ?? e.to.port)!);
+    if (!at) continue;
+    const box = e.from.port ? e.to.node : e.from.node;
+    // Outputs and inputs are kept apart: a shared line would run both ways and look
+    // as if the output fed the input
+    const id = `fan:${at.node.id}|${box}|${at.port.edge}|${e.from.port ? 'out' : 'in'}`;
+    let fan = fans.get(id);
+    if (!fan) fans.set(id, fan = { id, node: at.node, side: at.port.edge, lines: [], x: 0, y: 0 });
+    fan.lines.push({ edge: e, port: at.port });
+  }
+  const fanned = new Set<string>();
+  const joins = new Map<string, ElkPort[]>();
+  const fanEdges: ElkExtendedEdge[] = [];
+  const lanes = new Map<string, number>();
+  const gaps = new Map<string, Set<number>>();
+  for (const fan of [...fans.values()].sort((a, b) => a.lines[0].port.y - b.lines[0].port.y)) {
+    if (fan.lines.length < 2) { fans.delete(fan.id); continue; }
+    fan.lines.sort((a, b) => a.port.y - b.port.y);
+    for (const l of fan.lines) fanned.add(l.edge.id);
+    const lane = lanes.get(`${fan.node.id}|${fan.side}`) ?? 0;
+    lanes.set(`${fan.node.id}|${fan.side}`, lane + 1);
+    const out = FAN_FIRST + lane * FAN_LANE;
+    fan.x = fan.side === 'left' ? -out : fan.node.width + out;
+    // The lines join halfway between two port rows, never on a row: a join on a row
+    // reads as one port feeding the next. The nearest free gap to the fan's middle.
+    const rows = fan.lines.map(l => l.port.y);
+    const middle = (rows[0] + rows[rows.length - 1]) / 2;
+    const taken = gaps.get(`${fan.node.id}|${fan.side}`) ?? new Set<number>();
+    gaps.set(`${fan.node.id}|${fan.side}`, taken);
+    const first = Math.round((middle - rows[0]) / SIZES.portRow - 0.5);
+    let gap = first;
+    for (let step = 1; taken.has(gap); step++) gap = first + (step % 2 ? (step + 1) / 2 : -step / 2);
+    taken.add(gap);
+    fan.y = rows[0] + (gap + 0.5) * SIZES.portRow;
+    joins.set(fan.node.id, [...joins.get(fan.node.id) ?? [], {
+      id: fan.id, width: 0, height: 0, x: fan.x, y: fan.y,
+      layoutOptions: { 'elk.port.side': fan.side === 'left' ? 'WEST' : 'EAST' },
+    }]);
+    const box = fan.lines[0].edge.from.port ? fan.lines[0].edge.to.node : fan.lines[0].edge.from.node;
+    // As below: peers of a left-edge port lie to the left, so the line runs box to port
+    fanEdges.push(fan.side === 'left' ? { id: fan.id, sources: [box], targets: [fan.id] } : { id: fan.id, sources: [fan.id], targets: [box] });
+  }
+
+  const edges: ElkExtendedEdge[] = g.edges.filter(e => !fanned.has(e.id)).map(e => {
     const from = e.from.port ?? e.from.node, to = e.to.port ?? e.to.node;
     // A source port on the left edge, or a target port on the right edge, means the
     // peers are that way, whatever side the other end is on
@@ -90,8 +160,8 @@ export async function layoutGraph(g: VGraph, overrides: Record<string, string> =
     return backwards ? { id: e.id, sources: [to], targets: [from] } : { id: e.id, sources: [from], targets: [to] };
   });
   const graph: ElkNode = {
-    ...toElk(g.root),
-    edges,
+    ...toElk(g.root, joins),
+    edges: [...edges, ...fanEdges],
     layoutOptions: {
       'elk.algorithm': 'layered',
       'elk.direction': 'RIGHT',
@@ -146,6 +216,23 @@ export async function layoutGraph(g: VGraph, overrides: Record<string, string> =
     for (const c of n.children ?? []) collect(c);
   };
   collect(out);
+
+  // Each line of a fan: from its port straight out to the fan's lane, along the lane to
+  // where the lines join, then the shared route to the box
+  for (const fan of fans.values()) {
+    const shared = routes.get(fan.id), box = boxes.get(fan.node.id);
+    routes.delete(fan.id);
+    if (!shared?.length || !box) continue;
+    const trunk = fan.side === 'left' ? [...shared].reverse() : shared;
+    const jx = box.x + fan.x;
+    const pin = box.x + (fan.side === 'left' ? -PORT : fan.node.width + PORT);
+    for (const { edge, port } of fan.lines) {
+      const y = box.y + port.y;
+      const start: Point[] = [{ x: pin, y }, { x: jx, y }, { x: jx, y: trunk[0].y }];
+      const pts = [...start, ...trunk.slice(1)];
+      routes.set(edge.id, edge.from.port ? pts : pts.reverse());
+    }
+  }
 
   return { boxes, routes, width: out.width ?? 0, height: out.height ?? 0 };
 }

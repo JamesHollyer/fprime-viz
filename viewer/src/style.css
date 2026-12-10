@@ -13,6 +13,9 @@
   --active: #2563eb;
   --queued: #8b46d6;
   --passive: #8a93a3;
+  --port-async: #0891b2;
+  --port-sync: #475569;
+  --port-guarded: #db2777;
   --added: #15924a;
   --added-bg: #e2f5e9;
   --removed: #cf3340;
@@ -38,6 +41,9 @@
     --active: #6ea0ff;
     --queued: #b98af0;
     --passive: #7f8899;
+    --port-async: #22d3ee;
+    --port-sync: #cbd5e1;
+    --port-guarded: #f472b6;
     --added: #3fc276;
     --added-bg: #15301f;
     --removed: #f0626d;
@@ -63,6 +69,9 @@
   --active: #6ea0ff;
   --queued: #b98af0;
   --passive: #7f8899;
+  --port-async: #22d3ee;
+  --port-sync: #cbd5e1;
+  --port-guarded: #f472b6;
   --added: #3fc276;
   --added-bg: #15301f;
   --removed: #f0626d;
@@ -397,3 +406,23 @@ a.source.small { font-size: 11px; margin-left: 6px; }
 #diagram .node .outside text { font-size: 10.5px; font-weight: 700; fill: var(--accent); }
 #diagram .port .port-label tspan.port-outside { font-size: 9.5px; font-weight: 700; fill: var(--accent); text-decoration: none; }
 #diagram.zoom-far .node .outside { display: none; }
+
+/* Port kinds: the mark's shape and colour (async circle, sync square, guarded diamond,
+   special dashed triangle, output small hollow square) */
+.port .pin { stroke-linejoin: round; }
+.port.port-async .pin { fill: var(--port-async); stroke: var(--port-async); }
+.port.port-sync .pin { fill: var(--port-sync); stroke: var(--port-sync); }
+.port.port-guarded .pin { fill: var(--port-guarded); stroke: var(--port-guarded); }
+.port.port-special .pin { stroke: var(--passive); stroke-dasharray: 1.6 1.2; }
+.port.port-async.status-added .pin, .port.port-sync.status-added .pin, .port.port-guarded.status-added .pin, .port.port-special.status-added .pin { stroke: var(--added); }
+.port.port-async.status-removed .pin, .port.port-sync.status-removed .pin, .port.port-guarded.status-removed .pin, .port.port-special.status-removed .pin { stroke: var(--removed); }
+.port.port-async.status-changed .pin, .port.port-sync.status-changed .pin, .port.port-guarded.status-changed .pin, .port.port-special.status-changed .pin { stroke: var(--changed); }
+#legend svg { width: 12px; height: 12px; overflow: visible; }
+#legend .sep { width: 1px; align-self: stretch; background: var(--border); }
+/* Legend and status share the bottom edge; the status moves above when both do not fit */
+#footer {
+  position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; flex-wrap: wrap-reverse;
+  justify-content: space-between; align-items: flex-end; gap: 8px; pointer-events: none;
+}
+#footer #legend, #footer #status { position: static; }
+#footer #status { margin-left: auto; }

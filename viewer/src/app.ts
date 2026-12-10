@@ -13,7 +13,7 @@ import { onSide, unify } from './core/unified.ts';
 import type { Level, Measure, VGraph, ViewState } from './core/view.ts';
 import { buildView, levelOf, portDetail } from './core/view.ts';
 import type { Selection } from './diagram.ts';
-import { Diagram } from './diagram.ts';
+import { Diagram, pinShape } from './diagram.ts';
 import { canOpenInBrowser, canOpenSource, openInBrowser, openSource, reportState, reportView } from './host.ts';
 
 export interface Session {
@@ -205,8 +205,8 @@ export class App {
   }
 
   private snapshot(): Shown {
-    const { levels, hiddenLayers, side, changesOnly, bundled, only } = this.state;
-    return { state: { levels: new Map(levels), hiddenLayers: new Set(hiddenLayers), side, changesOnly, bundled: new Set(bundled), only: only && new Set(only) }, mode: this.mode, depth: this.depth, pinned: new Set(this.pinned), fixedPorts: this.fixedPorts };
+    const { levels, hiddenLayers, side, changesOnly, bundled, only, ports } = this.state;
+    return { state: { levels: new Map(levels), hiddenLayers: new Set(hiddenLayers), side, changesOnly, bundled: new Set(bundled), only: only && new Set(only), ports: new Set(ports) }, mode: this.mode, depth: this.depth, pinned: new Set(this.pinned), fixedPorts: this.fixedPorts };
   }
 
   /** Shows a notice while a layout runs for longer than a moment */
@@ -239,7 +239,7 @@ export class App {
     const { state, mode, depth, pinned, fixedPorts } = this.shown;
     this.fixedPorts = fixedPorts;
     $<HTMLInputElement>('fixed-ports').checked = fixedPorts;
-    this.state = { ...state, levels: new Map(state.levels), hiddenLayers: new Set(state.hiddenLayers), bundled: new Set(state.bundled), only: state.only && new Set(state.only) };
+    this.state = { ...state, levels: new Map(state.levels), hiddenLayers: new Set(state.hiddenLayers), bundled: new Set(state.bundled), only: state.only && new Set(state.only), ports: new Set(state.ports) };
     this.mode = mode;
     this.depth = depth;
     this.pinned = new Set(pinned);
@@ -279,6 +279,7 @@ export class App {
     this.pinned.clear();
     this.markMode();
     this.state.bundled = new Set();
+    this.state.ports = new Set();
     if (mode === 'groups') {
       // Groups only: open as many levels of nested groups as asked for
       const view = groupDepthView(this.tree, this.depth);
@@ -306,6 +307,18 @@ export class App {
       this.state.bundled?.delete(rest.id);
       clearTimeout(this.panelTimer);
       void this.refresh({ animate: true, then: prev => { this.frameAfterChange([rest], prev, true); this.select(undefined); } });
+      return;
+    }
+    const node = this.graph.nodes.get(id);
+    if (node?.kind === 'instance') {
+      // A component: show its ports, or hide them again. Nothing to do when its whole
+      // group is at port level already.
+      const ports = this.state.ports ??= new Set();
+      if (ports.has(id)) ports.delete(id);
+      else if (node.level < 2) ports.add(id);
+      else return;
+      clearTimeout(this.panelTimer);
+      void this.refresh({ animate: true, then: prev => { this.frameAfterChange([{ id } as Group], prev, false); this.select(this.selection); } });
       return;
     }
     const g = this.tree.byId.get(id);
@@ -769,6 +782,23 @@ export class App {
     };
     legend.replaceChildren(key('active', 'active'), key('queued', 'queued'), key('passive', 'passive'));
     if (u.isDiff) legend.append(key('added', 'added'), key('removed', 'removed'), key('changed', 'changed'));
+
+    // Port kinds: the same marks the diagram draws
+    const NS = 'http://www.w3.org/2000/svg';
+    const portKey = (kind: string, label: string) => {
+      const svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', '-6 -6 12 12');
+      svg.setAttribute('class', `port port-${kind}`);
+      const shape = document.createElementNS(NS, 'path');
+      shape.setAttribute('d', pinShape(kind, 0, 0));
+      shape.setAttribute('class', 'pin');
+      svg.append(shape);
+      const item = h('span', {}, label);
+      item.prepend(svg);
+      return item;
+    };
+    legend.append(h('span', { class: 'sep' }), portKey('async', 'async in'), portKey('sync', 'sync in'),
+      portKey('guarded', 'guarded in'), portKey('special', 'special'), portKey('output', 'output'));
 
     this.bindSearch();
     window.addEventListener('keydown', ev => {

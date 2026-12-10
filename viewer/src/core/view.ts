@@ -18,6 +18,8 @@ export interface ViewState {
   changesOnly: boolean;
   /** Open groups whose own components are drawn as one "Other components" box */
   bundled?: Set<string>;
+  /** Instances that show their ports whatever their group's level (double-clicked open) */
+  ports?: Set<string>;
   /** A custom view: only these instances are drawn. Undefined shows everything. */
   only?: Set<string>;
 }
@@ -201,7 +203,8 @@ export function buildView(u: Unified, tree: GroupTree, state: ViewState, measure
     return b;
   };
 
-  const instanceNode = (i: UInstance, parent: VNode, level: Level): VNode => {
+  const instanceNode = (i: UInstance, parent: VNode, groupLevel: Level): VNode => {
+    const level = state.ports?.has(i.name) ? Math.max(groupLevel, 2) as Level : groupLevel;
     const type = shortName(i.component);
     const node: VNode = {
       id: i.name, kind: 'instance', label: i.short, sublabel: type, parent, children: [],

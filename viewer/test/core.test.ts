@@ -381,3 +381,40 @@ describe('fixed port sides', () => {
     for (const e of fixed.edges) expect(layout.routes.get(e.id)?.length ?? 0, e.id).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe('one component opened to its ports', () => {
+  const u = unify(base);
+  const tree = buildGroups(u);
+  const infrastructure = u.layers.filter(l => l.kind !== 'graph').map(l => l.name);
+  const all = new Map([...tree.byId.values()].map(g => [g.id, 1 as Level]));
+  const name = 'Kestrel.imageCompressor';
+  const v = buildView(u, tree, { ...state([], infrastructure), levels: all, ports: new Set([name]) });
+
+  it('shows ports on that component only', () => {
+    expect(v.nodes.get(name)!.ports.length).toBeGreaterThan(0);
+    for (const n of v.nodes.values()) if (n.id !== name) expect(n.ports).toHaveLength(0);
+    for (const e of v.edges) {
+      if (e.from.port) expect(e.from.node).toBe(name);
+      if (e.to.port) expect(e.to.node).toBe(name);
+    }
+  });
+
+  it('joins lines that run the same way to the same neighbour, away from every port row', async () => {
+    const { layout } = await layoutWithPortSides(v);
+    const node = v.nodes.get(name)!, box = layout.boxes.get(name)!;
+    const out = v.edges.filter(e => e.from.node === name && e.to.node === 'DataProducts.dpMgr');
+    expect(out.length).toBeGreaterThan(1);
+    const routes = out.map(e => layout.routes.get(e.id)!);
+    // Each starts at its own port, and all share the stretch that reaches the neighbour
+    expect(new Set(routes.map(r => r[0].y)).size).toBe(out.length);
+    const tail = (r: { x: number; y: number }[]) => JSON.stringify(r.slice(2));
+    expect(new Set(routes.map(tail)).size).toBe(1);
+    const join = routes[0][2].y - box.y;
+    for (const p of node.ports) expect(Math.abs(p.y - join)).toBeGreaterThan(4);
+    // The line the other way keeps to itself
+    const back = v.edges.filter(e => e.to.node === name && e.from.node === 'DataProducts.dpMgr');
+    expect(back).toHaveLength(1);
+    expect(tail(layout.routes.get(back[0].id)!)).not.toBe(tail(routes[0]));
+    for (const e of v.edges) expect(layout.routes.get(e.id)!.length).toBeGreaterThan(1);
+  });
+});

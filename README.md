@@ -265,6 +265,7 @@ added or moved, the quick comparison can fail; the agent is then told to ask aga
 | Drag | Pan |
 | Click | Select a component, group or connection and show its details |
 | Double-click a group | Open or close it, and keep it that way |
+| Double-click a component | Show its ports, or hide them again, leaving the components around it as they are |
 | Shift-click | Add a component or group to the selection, or take it out |
 | Drag a component, a closed group, or an open group's title | Move it. Its lines follow, and the groups around it grow to keep holding it |
 | `/` | Search for a component or group |
@@ -301,6 +302,23 @@ short and stops them looping around components. The choice is remembered.
 The **Layers** tab shows or hides connections. Scheduling and the pattern connections
 (commands, events, telemetry, time, health, parameters) are hidden at first because
 they touch almost every component.
+
+### Ports
+
+The mark on a port tells its kind, by shape and colour:
+
+| Mark | Port kind | What a call does |
+|---|---|---|
+| Teal circle | `async` input | Queued; handled later on the component's own thread |
+| Dark square | `sync` input | Runs at once on the caller's thread |
+| Pink diamond | `guarded` input | Runs on the caller's thread, holding the component's lock |
+| Dashed triangle | Special port | Commands, events, telemetry, time, parameters, data products |
+| Small hollow square | Output | Depends on the input it is connected to |
+
+Double-click a component to see its ports without opening everything around it. When
+two or more of its ports run the same way to one neighbour that shows no ports, their
+lines leave the ports, meet beside the component and go on as one line. Outputs and
+inputs are never joined into the same line.
 
 ### Detail levels
 
