@@ -10,10 +10,66 @@ stock visualizer lacks:
   removed and changed elements marked, a change list that jumps to each change, and a
   Markdown summary for pull requests.
 
-## Installing
+## Install the VS Code extension
 
-Two ways. Either way the project you view needs nothing new: only its usual
-`fprime-util generate`.
+Six steps, each one command to paste into a terminal. **On Windows, do all of this in a
+WSL terminal**, so everything lands on the WSL side with your project.
+
+**1. Clone the repository**
+
+```sh
+git clone https://github.com/JamesHollyer/fprime-viz.git ~/fprime-viz
+```
+
+**2. Check out the `release` branch** (it holds the ready-built extension; `main` is the source)
+
+```sh
+git -C ~/fprime-viz checkout release
+```
+
+**3. Install the extension into VS Code**
+
+```sh
+~/fprime-viz/bin/install-vscode-extension
+```
+
+If it says the `code` command was not found: in VS Code open *Extensions › … › Install
+from VSIX…* and choose `~/fprime-viz/fprime-viz.vsix`.
+
+**4. Install Java** (23 or newer; it runs JPL's FPP compiler). No administrator rights
+needed, and the tool finds it in `~/.local/jdk` by itself:
+
+```sh
+mkdir -p ~/.local/jdk && curl -L "https://api.adoptium.net/v3/binary/latest/25/ga/linux/x64/jdk/hotspot/normal/eclipse" | tar -xz -C ~/.local/jdk
+```
+
+On a Mac with Apple silicon, replace `linux/x64` with `mac/aarch64`.
+
+**5. Install Node.js** (18 or newer; the extension itself does not need it, the
+`fprime-viz` command and the [agent connection](#using-it-from-a-coding-agent-mcp) do):
+
+```sh
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash && . ~/.nvm/nvm.sh && nvm install 22
+```
+
+**6. Reload VS Code and use it.** Run *Developer: Reload Window* from the Command
+Palette, then right-click a deployment folder in the Explorer and choose **Visualize
+Topology**. The project needs nothing new, only its usual `fprime-util generate`.
+
+**To update later:**
+
+```sh
+git -C ~/fprime-viz pull && ~/fprime-viz/bin/install-vscode-extension
+```
+
+The extension also adds *Compare Topology with Git Revision…*, shows the diagram in an
+editor panel, and opens the `.fpp` source of whatever you click; see
+[vscode/README.md](vscode/README.md).
+
+## Other ways to install
+
+For the command-line tool on its own. Either way the project you view needs nothing new:
+only its usual `fprime-util generate`.
 
 **A packaged release** needs nothing compiled or downloaded on the machine that uses it.
 It comes as a tarball, or straight from git (below):
@@ -65,19 +121,9 @@ Use the `release` branch for this, not `main`: `main` is the source and does not
 until it is built. The tool is not part of the F Prime build; it only has to be checked
 out.
 
-**As a VS Code extension.** The `release` branch carries the extension as
-`fprime-viz.vsix`. From a clone or submodule of that branch, install or update it with:
-
-```sh
-fprime-viz/bin/install-vscode-extension
-```
-
-or in VS Code with *Extensions › … › Install from VSIX…*. (From the source,
-`tools/package-vscode.sh` writes the same file.) The extension carries the whole tool. It adds *Visualize
-Topology* and *Compare Topology with Git Revision…* to the Explorer's right-click menu
-and the Command Palette, shows the diagram in an editor panel, and opens the `.fpp`
-source of whatever you click (see [vscode/README.md](vscode/README.md)). It needs only
-Java 23 or newer. On Windows, install it in a WSL window.
+**The VS Code extension** is the `fprime-viz.vsix` file on the same `release` branch; see
+[Install the VS Code extension](#install-the-vs-code-extension) above. From the source,
+`tools/package-vscode.sh` writes the same file.
 
 **From this repository**, to build a release for another FPP version or to work on the
 tool, see [Building](#building).
