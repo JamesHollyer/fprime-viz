@@ -37,6 +37,12 @@ function text(v: unknown, what: string, max = 4096): string {
 
 const show = (v: unknown) => JSON.stringify(String(v).slice(0, 80));
 
+function utc(t: unknown): string {
+  if (typeof t !== 'string') return '';
+  const ms = Date.parse(t);
+  return Number.isNaN(ms) ? t : new Date(ms).toISOString();
+}
+
 export function parseVersionFile(v: unknown): VersionFile {
   const f = v as Partial<VersionFile>;
   if (!f || typeof f !== 'object' || f.format !== VERSION_FORMAT) throw new Error('not an fprime-viz version file (format is not fprime-viz/version)');
@@ -69,7 +75,7 @@ export function parseVersionFile(v: unknown): VersionFile {
     ...f as VersionFile,
     branch: typeof f.branch === 'string' ? f.branch : null,
     tags: Array.isArray(f.tags) ? f.tags : [],
-    committedAt: typeof f.committedAt === 'string' ? f.committedAt : '',
+    committedAt: utc(f.committedAt),
     author: typeof f.author === 'string' ? f.author : '',
     message: typeof f.message === 'string' ? f.message : '',
     fppVersion: typeof f.fppVersion === 'string' ? f.fppVersion : null,

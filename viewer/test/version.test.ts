@@ -26,6 +26,14 @@ describe('version files', () => {
     expect(Object.keys(v.deployments)).toEqual(['Kestrel.Kestrel']);
   });
 
+  it('stores commit times in UTC so text order is time order', () => {
+    const a = parseVersionFile(versionFile({ committedAt: '2026-12-10T01:00:00+09:00' }));
+    const b = parseVersionFile(versionFile({ committedAt: '2026-12-09T23:24:31-06:00' }));
+    expect(a.committedAt).toBe('2026-12-09T16:00:00.000Z');
+    expect(b.committedAt).toBe('2026-12-10T05:24:31.000Z');
+    expect(a.committedAt < b.committedAt).toBe(true);
+  });
+
   it('refuses a deployment path that leaves the project', () => {
     expect(() => parseVersionFile(versionFile({}, '/home/huejpark/repos-personal/fprime-viz/testbed/kestrel/Kestrel'))).toThrow(/not inside the project/);
     expect(() => parseVersionFile(versionFile({}, '../Kestrel'))).toThrow(/not inside the project/);

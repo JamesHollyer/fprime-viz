@@ -77,7 +77,7 @@ describe('host', () => {
     expect(await find('2222222')).toEqual([NEXT]);
     expect(await find('Kestrel.Kestrel')).toHaveLength(2);
     expect((await h.get<{ total: number }>('/api/versions?repo=github.com/other/repo')).total).toBe(0);
-    expect((await h.get<{ repos: { repo: string; versions: number }[] }>('/api/repos')).repos).toEqual([{ repo: 'github.com/jameshollyer/fprime-viz', versions: 2, latest: '2026-12-02T10:00:00Z' }]);
+    expect((await h.get<{ repos: { repo: string; versions: number }[] }>('/api/repos')).repos).toEqual([{ repo: 'github.com/jameshollyer/fprime-viz', versions: 2, latest: '2026-12-02T10:00:00.000Z' }]);
   });
 
   it('gives the viewer one version, or two to compare', async () => {
