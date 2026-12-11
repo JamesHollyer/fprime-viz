@@ -356,6 +356,78 @@ groups:
 auto: true                       # group leftovers automatically
 ```
 
+## Hosting versions for a team
+
+`fprime-viz host` keeps topology versions on a server: every deployment of each commit
+that is uploaded, searchable by commit, branch, tag, message, author and deployment. Anyone
+with a browser picks a version to view, or two to compare, and gets the Markdown summary
+of a comparison from the same page. The FPP work happens where the project is built: CI
+exports a version file and uploads it, and the host only stores and serves JSON. The host
+needs neither Java nor the project's sources, and it does not depend on an FPP version.
+
+**Run it** with Docker, from a clone of this repository:
+
+```sh
+docker compose -f examples/hosting/docker-compose.yml up -d --build
+```
+
+It listens on port 8080 and keeps its data in the `fprime-viz-data` volume (one SQLite
+file and one compressed file per version). Without Docker, `fprime-viz host --data <dir>`
+does the same with Node 22.13 or newer.
+
+**Export a version** in a generated F Prime project (`fprime-util generate`) whose working
+tree is committed, with a release built for the project's FPP version:
+
+```sh
+cd testbed/kestrel
+fprime-util generate
+../../tools/bin/fprime-viz version . -o version.json
+```
+
+`fprime-viz version` finds every deployment in the build cache, exports each one, and
+writes one version file with the repository, commit, branch, tags and commit message. It
+warns when the exporter was built on another FPP version than the project uses. It refuses
+a working tree with uncommitted changes, and FPP files the build uses that are not
+committed. `--repo <name>` names the repository when origin is missing or should not be
+used. A CI checkout is usually detached, so git cannot tell the branch there: pass it with
+`--branch "$BRANCH"`.
+
+**Upload it** by dropping the file on the host's page (its Upload button also shows how
+to get the tool), or from CI:
+
+```sh
+curl --fail -H 'content-type: application/json' -H "Authorization: Bearer $FPVIZ_UPLOAD_TOKEN" \
+  --data-binary @version.json http://localhost:8080/api/versions
+```
+
+A commit is stored once. Uploading a stored commit
+again does not store the file again, but sets the branch to the uploaded one (when it
+names one) and adds its tags.
+
+**Settings** (environment variables):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FPVIZ_UPLOAD_TOKEN` | none | When set, uploads need `Authorization: Bearer <token>`. Reading stays open |
+| `FPVIZ_MAX_UPLOAD_MB` | 64 | Largest version file accepted |
+| `PORT`, `FPVIZ_LISTEN` | 8080, 0.0.0.0 in the image | Where the host listens |
+
+There is no login: put the host on a network you trust, or behind a reverse proxy that
+adds one. Behind a proxy, give it `client_max_body_size` (nginx) at least as large as the
+biggest version file.
+
+**API**
+
+| Request | Answer |
+|---|---|
+| `POST /api/versions` (body: a version file) | 201 with the version when the commit is new. 200 with `alreadyStored: true` when it is stored already (branch and tags updated). 400 with the reason when the body is not a version file |
+| `GET /api/versions?q=&repo=&limit=&offset=` | Stored versions, newest commit first |
+| `GET /api/versions/<id>/file` | The whole version file |
+| `GET /c/<base>/<head>/<deployment>/summary.md` | The comparison as Markdown, for a pull request |
+
+`fprime-viz view`, `diff` and `summary` also read version files, so a version can be
+looked at without a host.
+
 ## Building and running the Kestrel test system
 
 `testbed/kestrel` is a complete F Prime project, not only a model: every component has a
@@ -406,6 +478,9 @@ The spacecraft boots in SAFE, moves to DETUMBLE after 5 s and NOMINAL after 20 s
 | `tools/bin/` | Wrapper scripts |
 | `tools/build-exporter.sh`, `tools/package.sh` | Build the exporter for an FPP version; package a release |
 | `viewer/bin/discover.ts` | Finds a deployment's FPP files through the F Prime build cache |
+| `viewer/bin/host.ts`, `viewer/hub.html` | The version host and its page |
+| `viewer/bin/provenance.ts` | The repository, commit and branch a version file records |
+| `Dockerfile`, `examples/hosting/` | The host's image and a compose file that runs it |
 | `upstream/` | Clones of the F Prime repositories (not committed) |
 
 ## Building
