@@ -106,6 +106,8 @@ button, input { font: inherit; color: inherit; }
 }
 .brand { font-weight: 700; letter-spacing: 0.01em; }
 .brand span { font-weight: 500; color: var(--muted); }
+.home { color: var(--accent); text-decoration: none; font-weight: 500; }
+.home:hover { text-decoration: underline; }
 #title { font-weight: 600; padding-left: 12px; border-left: 1px solid var(--border); }
 #title small { font-weight: 400; color: var(--muted); margin-left: 6px; }
 .spacer { flex: 1; }

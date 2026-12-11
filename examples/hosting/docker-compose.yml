@@ -1,0 +1,14 @@
+services:
+  fprime-viz:
+    build: ../..
+    image: fprime-viz
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      FPVIZ_UPLOAD_TOKEN: ${FPVIZ_UPLOAD_TOKEN:-}
+    volumes:
+      - fprime-viz-data:/data
+
+volumes:
+  fprime-viz-data:

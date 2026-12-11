@@ -13,6 +13,13 @@ const waiting: ViewCommand[] = [];
 
 function start(session: Session): void {
   drop.hidden = true;
+  if (session.home) {
+    const home = document.createElement('a');
+    home.className = 'home';
+    home.href = session.home;
+    home.textContent = '← Versions';
+    document.querySelector('#top .brand')?.after(home);
+  }
   app = new App(session);
   (window as unknown as { app: App }).app = app;
   for (const c of waiting.splice(0)) app.command(c);
